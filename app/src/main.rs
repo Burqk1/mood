@@ -5,6 +5,7 @@
 #![windows_subsystem = "windows"]
 
 mod cover;
+mod extras;
 mod glass;
 mod images;
 mod soloist;
@@ -36,6 +37,8 @@ pub const I_HEART: &str = "\u{EB52}";
 pub const I_BACK: &str = "\u{E72B}";
 pub const I_DOWN: &str = "\u{E70D}";
 pub const I_EXPAND: &str = "\u{E740}";
+pub const I_MINI: &str = "\u{E744}";
+pub const I_WARN: &str = "\u{E7BA}";
 
 pub fn f_reg(s: f32) -> FontId {
     FontId::new(s, FontFamily::Proportional)
@@ -166,6 +169,11 @@ pub struct App {
     searched: String,
     toast_at: Option<(String, Instant)>,
     acts: Vec<Act>,
+    palette: extras::Palette,
+    mini: bool,
+    ctx: egui::Context,
+    titlebar_done: bool,
+    soloist_days: Arc<Mutex<Option<i64>>>,
 }
 
 impl App {
@@ -195,6 +203,16 @@ impl App {
             searched: String::new(),
             toast_at: None,
             acts: Vec::new(),
+            palette: extras::Palette::default(),
+            mini: false,
+            ctx: cc.egui_ctx.clone(),
+            titlebar_done: false,
+            soloist_days: {
+                let slot = Arc::new(Mutex::new(None));
+                let s2 = slot.clone();
+                std::thread::spawn(move || *s2.lock().unwrap() = extras::soloist_days_left());
+                slot
+            },
         }
     }
 
@@ -422,6 +440,9 @@ impl App {
         if icon_btn(ui, "to-now", Pos2::new(vol_track.left() - 62.0, bar.center().y), 16.0, I_EXPAND, 14.0, dim()) {
             self.acts.push(Act::Go(View::Now));
         }
+        if icon_btn(ui, "to-mini", Pos2::new(vol_track.left() - 96.0, bar.center().y), 16.0, I_MINI, 14.0, dim()) {
+            self.set_mini(true);
+        }
         let dot = if st.is_active { Color32::from_rgb(80, 220, 120) } else { faint() };
         let dp = Pos2::new(vol_track.left() - 150.0, bar.center().y);
         if bar.width() > 1000.0 {
@@ -475,7 +496,22 @@ impl App {
             }
             return;
         }
-        let list = Rect::from_min_max(Pos2::new(side.left() + 8.0, y), Pos2::new(side.right() - 8.0, side.bottom() - 10.0));
+        let days = *self.soloist_days.lock().unwrap();
+        let warn = days.filter(|d| *d <= 14);
+        let list_bottom = if warn.is_some() { side.bottom() - 70.0 } else { side.bottom() - 10.0 };
+        if let Some(d) = warn {
+            let r = Rect::from_min_max(Pos2::new(side.left() + 12.0, side.bottom() - 62.0), Pos2::new(side.right() - 12.0, side.bottom() - 12.0));
+            let resp = ui.interact(r, ui.make_persistent_id("soloist-exp"), Sense::click());
+            p.rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(200, 120, 40, if resp.hovered() { 120 } else { 80 }));
+            p.text(Pos2::new(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, I_WARN, f_icon(15.0), WHITE);
+            let msg = if d > 0 { format!("Soloist {d} gün sonra sona eriyor") } else { "Soloist süresi doldu".to_string() };
+            p.text(Pos2::new(r.left() + 38.0, r.top() + 16.0), Align2::LEFT_CENTER, msg, f_semi(13.0), WHITE);
+            p.text(Pos2::new(r.left() + 38.0, r.top() + 34.0), Align2::LEFT_CENTER, "Yeni sürümü indir →", f_reg(12.0), WHITE);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                webapi::open_browser(extras::SOLOIST_DOWNLOADS);
+            }
+        }
+        let list = Rect::from_min_max(Pos2::new(side.left() + 8.0, y), Pos2::new(side.right() - 8.0, list_bottom));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
         let liked_n = store.liked_total;
         let playlists = store.playlists.clone();
@@ -526,6 +562,9 @@ impl App {
         if icon_btn(ui, "np-back", Pos2::new(rect.left() + 40.0, rect.top() + 36.0), 18.0, I_DOWN, 16.0, WHITE) {
             let v = self.back.pop().unwrap_or(View::Home);
             self.view = v;
+        }
+        if icon_btn(ui, "np-mini", Pos2::new(ca_right - 40.0, rect.top() + 36.0), 18.0, I_MINI, 15.0, WHITE) {
+            self.set_mini(true);
         }
         let (dot, status) = if !st.connected {
             (Color32::from_rgb(255, 170, 60), if st.note.is_empty() { "Soloist'e bağlanılıyor…".to_string() } else { st.note.clone() })
@@ -624,8 +663,20 @@ impl eframe::App for App {
             }
         }
 
+        if !self.titlebar_done {
+            self.titlebar_done = extras::dark_titlebar();
+        }
+        // command palette: Ctrl+K toggles, Esc closes (even while typing in it)
+        if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K)) && !self.mini {
+            let open = !self.palette.open;
+            self.palette = extras::Palette { open, ..Default::default() };
+        }
+        let palette_esc = self.palette.open && ctx.input(|i| i.key_pressed(Key::Escape));
+        if palette_esc {
+            self.palette = extras::Palette::default();
+        }
         // keyboard (only when no text field has focus)
-        if !ctx.egui_wants_keyboard_input() {
+        if !ctx.egui_wants_keyboard_input() && !palette_esc && !self.palette.open {
             if ctx.input(|i| i.key_pressed(Key::Space)) {
                 self.toggle_play(&st);
             }
@@ -634,9 +685,6 @@ impl eframe::App for App {
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::ArrowLeft)) {
                 self.engine.cmd("skip_prev");
-            }
-            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K)) {
-                self.go(View::Search);
             }
             if ctx.input(|i| i.key_pressed(Key::Escape) || (i.modifiers.alt && i.key_pressed(Key::ArrowLeft))) {
                 if let Some(v) = self.back.pop() {
@@ -650,7 +698,10 @@ impl eframe::App for App {
         let np = self.view == View::Now;
 
         // ---- layout + glass shapes
-        let (boxes, rads, art, queue, bar, side, main) = if np {
+        let mini_rects = self.mini.then(|| App::mini_layout(rect));
+        let (mut boxes, mut rads, art, queue, bar, side, main) = if let Some((art, card)) = mini_rects {
+            (vec![[card.center().x, card.center().y, card.width() / 2.0, card.height() / 2.0]], vec![26.0], art, None, card, Rect::NOTHING, Rect::NOTHING)
+        } else if np {
             let queue = (rect.width() >= 1080.0).then(|| Rect::from_min_max(Pos2::new(rect.right() - 24.0 - 330.0, rect.top() + 24.0), Pos2::new(rect.right() - 24.0, rect.bottom() - 24.0)));
             let ca = Rect::from_min_max(rect.min, Pos2::new(queue.map_or(rect.right(), |q| q.left()), rect.bottom()));
             let bar = Rect::from_center_size(Pos2::new(ca.center().x, ca.bottom() - 28.0 - 54.0), Vec2::new((ca.width() - 96.0).min(780.0), 108.0));
@@ -671,6 +722,12 @@ impl eframe::App for App {
             let b = vec![[side.center().x, side.center().y, side.width() / 2.0, side.height() / 2.0], [bar.center().x, bar.center().y, bar.width() / 2.0, bar.height() / 2.0]];
             (b, vec![26.0, 30.0], Rect::from_min_size(Pos2::ZERO, Vec2::ZERO), None, bar, side, main)
         };
+        let pal_items = if self.palette.open && !self.mini { self.palette_items() } else { Vec::new() };
+        let pal_rect = self.palette_rect(rect, pal_items.len());
+        if self.palette.open && !self.mini {
+            boxes.push([pal_rect.center().x, pal_rect.center().y, pal_rect.width() / 2.0, pal_rect.height() / 2.0]);
+            rads.push(24.0);
+        }
         let frame = glass::Frame {
             boxes,
             rads,
@@ -689,7 +746,11 @@ impl eframe::App for App {
         });
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 
-        if np {
+        if self.mini {
+            if let Some((art, card)) = mini_rects {
+                self.mini_view(ui, &st, art, card);
+            }
+        } else if np {
             self.now_playing(ui, &st, rect, bar, queue, art);
         } else {
             self.sidebar(ui, side);
@@ -697,6 +758,10 @@ impl eframe::App for App {
             child.set_clip_rect(main);
             self.page(&mut child, &st, main);
             self.player_bar(ui, &st, bar);
+        }
+
+        if self.palette.open && !self.mini {
+            self.draw_palette(ui, pal_rect, &pal_items);
         }
 
         // toast (playback errors)
@@ -736,7 +801,11 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Müzik").with_inner_size([1380.0, 860.0]).with_min_inner_size([1040.0, 660.0]),
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Müzik")
+            .with_inner_size([1380.0, 860.0])
+            .with_min_inner_size([1040.0, 660.0])
+            .with_icon(egui::IconData { rgba: extras::icon_rgba(), width: 64, height: 64 }),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };

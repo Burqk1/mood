@@ -150,7 +150,7 @@ fn rand_str(n: usize) -> String {
 /// Prefer Chrome (where the user's Spotify session lives) so the consent
 /// page needs one click instead of a fresh Apple/passkey sign-in; fall back
 /// to the default browser.
-fn open_browser(url: &str) {
+pub fn open_browser(url: &str) {
     use std::os::windows::process::CommandExt;
     let chrome = [std::env::var("ProgramFiles").unwrap_or_default(), std::env::var("ProgramFiles(x86)").unwrap_or_default(), std::env::var("LOCALAPPDATA").unwrap_or_default()]
         .into_iter()
