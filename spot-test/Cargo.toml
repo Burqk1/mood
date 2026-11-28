@@ -1,0 +1,11 @@
+[package]
+name = "spot-test"
+version = "0.1.0"
+edition = "2021"
+description = "Spotify playback smoke test: OAuth login via browser, play one track with librespot"
+
+[dependencies]
+librespot = { version = "0.8.0", default-features = false, features = ["rodio-backend", "native-tls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+env_logger = "0.11"
+log = "0.4"

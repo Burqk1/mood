@@ -1,0 +1,744 @@
+//! Müzik: a Liquid Glass Spotify client face. Audio: Spotify Soloist (official,
+//! headless) over its local WebSocket API. Library/search/play-context: the
+//! user's own Web API app. UI: egui + one GL shader for the glass.
+
+#![windows_subsystem = "windows"]
+
+mod cover;
+mod glass;
+mod images;
+mod soloist;
+mod views;
+mod webapi;
+
+use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Sense, Vec2};
+use eframe::egui_glow;
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use webapi::{Api, Kind};
+
+pub const I_PLAY: &str = "\u{E768}";
+pub const I_PAUSE: &str = "\u{E769}";
+pub const I_PREV: &str = "\u{E892}";
+pub const I_NEXT: &str = "\u{E893}";
+pub const I_SHUFFLE: &str = "\u{E8B1}";
+pub const I_REPEAT: &str = "\u{E8EE}";
+pub const I_REPEAT_ONE: &str = "\u{E8ED}";
+pub const I_VOLUME: &str = "\u{E767}";
+pub const I_MUTE: &str = "\u{E74F}";
+pub const I_LIST: &str = "\u{E8FD}";
+pub const I_MUSIC: &str = "\u{E8D6}";
+pub const I_HOME: &str = "\u{E80F}";
+pub const I_SEARCH: &str = "\u{E721}";
+pub const I_LIBRARY: &str = "\u{E8F1}";
+pub const I_HEART: &str = "\u{EB52}";
+pub const I_BACK: &str = "\u{E72B}";
+pub const I_DOWN: &str = "\u{E70D}";
+pub const I_EXPAND: &str = "\u{E740}";
+
+pub fn f_reg(s: f32) -> FontId {
+    FontId::new(s, FontFamily::Proportional)
+}
+pub fn f_semi(s: f32) -> FontId {
+    FontId::new(s, FontFamily::Name("semibold".into()))
+}
+pub fn f_bold(s: f32) -> FontId {
+    FontId::new(s, FontFamily::Name("bold".into()))
+}
+pub fn f_icon(s: f32) -> FontId {
+    FontId::new(s, FontFamily::Name("icons".into()))
+}
+
+pub const WHITE: Color32 = Color32::WHITE;
+pub fn dim() -> Color32 {
+    Color32::from_white_alpha(178)
+}
+pub fn faint() -> Color32 {
+    Color32::from_white_alpha(120)
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut defs = egui::FontDefinitions::default();
+    let dir = std::path::Path::new(r"C:\Windows\Fonts");
+    let mut load = |key: &str, file: &str| -> bool {
+        match std::fs::read(dir.join(file)) {
+            Ok(b) => {
+                defs.font_data.insert(key.into(), Arc::new(egui::FontData::from_owned(b)));
+                true
+            }
+            Err(_) => false,
+        }
+    };
+    let has_segoe = load("segoe", "segoeui.ttf");
+    let has_semi = load("semibold", "seguisb.ttf");
+    let has_bold = load("bold", "segoeuib.ttf");
+    let has_icons = load("icons", "SegoeIcons.ttf") || load("icons", "segmdl2.ttf");
+    // fallbacks for emoji, symbols and other scripts in titles (drawn monochrome)
+    let mut extra: Vec<String> = Vec::new();
+    for (k, f) in [("emoji", "seguiemj.ttf"), ("symbol", "seguisym.ttf")] {
+        if load(k, f) {
+            extra.push(k.into());
+        }
+    }
+    if let Some(prop) = defs.families.get_mut(&FontFamily::Proportional) {
+        prop.extend(extra.iter().cloned());
+    }
+    let base = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    if has_segoe {
+        defs.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "segoe".into());
+    }
+    let with = |first: Option<&str>| -> Vec<String> {
+        let mut v: Vec<String> = first.into_iter().map(String::from).collect();
+        if has_segoe {
+            v.push("segoe".into());
+        }
+        v.extend(base.iter().cloned());
+        v
+    };
+    defs.families.insert(FontFamily::Name("semibold".into()), with(has_semi.then_some("semibold")));
+    defs.families.insert(FontFamily::Name("bold".into()), with(has_bold.then_some("bold")));
+    defs.families.insert(FontFamily::Name("icons".into()), with(has_icons.then_some("icons")));
+    ctx.set_fonts(defs);
+    ctx.all_styles_mut(|s| {
+        s.visuals.dark_mode = true;
+        s.visuals.override_text_color = Some(WHITE);
+        s.visuals.extreme_bg_color = Color32::from_black_alpha(90);
+        s.visuals.selection.bg_fill = Color32::from_rgb(90, 70, 160);
+        s.visuals.window_fill = Color32::from_rgb(30, 28, 38);
+        s.visuals.panel_fill = Color32::TRANSPARENT;
+        s.spacing.scroll.bar_width = 6.0;
+        s.spacing.scroll.floating = true;
+    });
+}
+
+pub fn fmt_ms(ms: f64) -> String {
+    let s = (ms / 1000.0).max(0.0) as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+pub fn rgb(c: [f32; 3]) -> Color32 {
+    Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8)
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum View {
+    Home,
+    Search,
+    Library(u8),
+    Liked,
+    Open(Kind, String),
+    Now,
+}
+
+/// Work collected while drawing (the store lock is held then) and run after.
+pub enum Act {
+    Go(View),
+    PlayCtx(String, Option<String>),
+    PlayUris(Vec<String>, usize),
+    Queue(String),
+    Login,
+}
+
+pub struct App {
+    engine: soloist::Engine,
+    api: Arc<Api>,
+    images: images::Images,
+    gl: Arc<Mutex<glass::Gl>>,
+    upload: Arc<Mutex<Option<glass::Upload>>>,
+    cover_slot: cover::Slot,
+    cover_url: String,
+    has_cover: bool,
+    accent: [f32; 3],
+    t0: Instant,
+    seek_drag: Option<f32>,
+    vol_drag: Option<f32>,
+    last_vol_send: Instant,
+    view: View,
+    back: Vec<View>,
+    lib_tab: u8,
+    search_text: String,
+    search_due: Option<Instant>,
+    searched: String,
+    toast_at: Option<(String, Instant)>,
+    acts: Vec<Act>,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext<'_>) -> App {
+        install_fonts(&cc.egui_ctx);
+        let gl = cc.gl.as_ref().expect("glow");
+        let g = glass::Gl::new(gl).unwrap_or_else(|e| panic!("shader: {e}"));
+        App {
+            engine: soloist::start(cc.egui_ctx.clone()),
+            api: Api::new(cc.egui_ctx.clone()),
+            images: images::Images::new(cc.egui_ctx.clone()),
+            gl: Arc::new(Mutex::new(g)),
+            upload: Arc::new(Mutex::new(None)),
+            cover_slot: Arc::new(Mutex::new(None)),
+            cover_url: String::new(),
+            has_cover: false,
+            accent: [0.75, 0.35, 0.65],
+            t0: Instant::now(),
+            seek_drag: None,
+            vol_drag: None,
+            last_vol_send: Instant::now(),
+            view: View::Home,
+            back: Vec::new(),
+            lib_tab: 0,
+            search_text: String::new(),
+            search_due: None,
+            searched: String::new(),
+            toast_at: None,
+            acts: Vec::new(),
+        }
+    }
+
+    fn go(&mut self, v: View) {
+        if v != self.view {
+            if let View::Open(k, id) = &v {
+                self.api.open(*k, id);
+            }
+            let old = std::mem::replace(&mut self.view, v);
+            if old != View::Now {
+                self.back.push(old);
+                if self.back.len() > 50 {
+                    self.back.remove(0);
+                }
+            }
+        }
+    }
+
+    fn run_acts(&mut self) {
+        for a in std::mem::take(&mut self.acts) {
+            match a {
+                Act::Go(v) => self.go(v),
+                Act::PlayCtx(c, o) => self.api.play_context(c, o),
+                Act::PlayUris(u, i) => self.api.play_uris(u, i),
+                Act::Queue(u) => self.engine.cmd_with("add_to_queue", json!({"uri": u})),
+                Act::Login => self.api.login(),
+            }
+        }
+    }
+
+    fn toggle_play(&self, st: &soloist::State) {
+        if st.playing() {
+            self.engine.cmd("pause");
+        } else if st.is_active {
+            self.engine.cmd("play");
+        } else if self.api.store.lock().unwrap().logged_in {
+            // Web API transfer: lands on Soloist and keeps playing
+            self.api.transfer_here();
+        } else {
+            self.engine.play_here();
+        }
+    }
+
+    /// Image painted into `rect` with rounded corners, placeholder until loaded.
+    pub fn img(&mut self, ui: &egui::Ui, url: &str, _px: u32, rect: Rect, r: f32) {
+        // decode at the real on-screen pixel size (DPI aware), bucketed so
+        // the cache is shared between similar sizes
+        let need = (rect.width().max(rect.height()) * ui.ctx().pixels_per_point()).ceil() as u32;
+        let px = [64u32, 96, 128, 192, 256, 384, 512, 640].into_iter().find(|b| *b >= need).unwrap_or(640);
+        match self.images.get(url, px) {
+            Some(id) => {
+                egui::Image::new((id, rect.size())).corner_radius(r).paint_at(ui, rect);
+            }
+            None => {
+                ui.painter().rect_filled(rect, r, Color32::from_white_alpha(16));
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(rect.width() * 0.3), Color32::from_white_alpha(70));
+            }
+        }
+    }
+}
+
+pub fn icon_btn(ui: &mut egui::Ui, id: &str, c: Pos2, r: f32, glyph: &str, size: f32, col: Color32) -> bool {
+    let rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
+    let resp = ui.interact(rect, ui.make_persistent_id(("ib", id)), Sense::click());
+    if resp.hovered() {
+        ui.painter().circle_filled(c, r, Color32::from_white_alpha(24));
+    }
+    ui.painter().text(c, Align2::CENTER_CENTER, glyph, f_icon(size), col);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Round accent play button (used on headers and cards).
+pub fn play_btn(ui: &mut egui::Ui, id: &str, c: Pos2, r: f32, accent: Color32, playing: bool) -> bool {
+    let rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
+    let resp = ui.interact(rect, ui.make_persistent_id(("pb", id)), Sense::click());
+    ui.painter().circle_filled(c, if resp.hovered() { r + 1.5 } else { r }, accent);
+    ui.painter().text(c + Vec2::new(if playing { 0.0 } else { r * 0.06 }, 0.0), Align2::CENTER_CENTER, if playing { I_PAUSE } else { I_PLAY }, f_icon(r * 0.75), Color32::from_rgb(14, 12, 20));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Horizontal slider drawn on glass. Returns (value while dragging, released).
+pub fn glass_slider(ui: &mut egui::Ui, id: &str, track: Rect, value: f32) -> (Option<f32>, bool) {
+    let hit = track.expand2(Vec2::new(6.0, 10.0));
+    let resp = ui.interact(hit, ui.make_persistent_id(("sl", id)), Sense::click_and_drag());
+    let mut live = None;
+    if resp.is_pointer_button_down_on() || resp.dragged() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            live = Some(((p.x - track.left()) / track.width()).clamp(0.0, 1.0));
+        }
+    }
+    let released = resp.drag_stopped() || resp.clicked();
+    let v = live.unwrap_or(value).clamp(0.0, 1.0);
+    let p = ui.painter();
+    let h = if resp.hovered() || live.is_some() { 6.0 } else { 4.0 };
+    let bar = Rect::from_center_size(track.center(), Vec2::new(track.width(), h));
+    p.rect_filled(bar, h / 2.0, Color32::from_white_alpha(56));
+    p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * v, h)), h / 2.0, Color32::from_white_alpha(235));
+    if resp.hovered() || live.is_some() {
+        p.circle_filled(Pos2::new(bar.left() + bar.width() * v, bar.center().y), 6.5, WHITE);
+    }
+    if released {
+        if let Some(p) = resp.interact_pointer_pos() {
+            return (Some(((p.x - track.left()) / track.width()).clamp(0.0, 1.0)), true);
+        }
+    }
+    (live, false)
+}
+
+pub fn wrapped(ui: &egui::Ui, text: &str, font: FontId, col: Color32, width: f32, rows: usize) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, col, width.max(30.0));
+    job.wrap.max_rows = rows;
+    job.wrap.break_anywhere = rows == 1;
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+impl App {
+    fn seek_and_volume(&mut self, ui: &mut egui::Ui, st: &soloist::State, track_r: Rect, vol_track: Rect) {
+        let dur = st.track.as_ref().map_or(0.0, |t| t.duration_ms);
+        let pos = st.position_ms();
+        let frac = if dur > 0.0 { (pos / dur) as f32 } else { 0.0 };
+        let (live, released) = glass_slider(ui, "seek", track_r, self.seek_drag.unwrap_or(frac));
+        if let Some(v) = live {
+            self.seek_drag = Some(v);
+        }
+        if released {
+            if let (Some(v), true) = (self.seek_drag.or(live), dur > 0.0) {
+                let ms = (v as f64 * dur).round();
+                self.engine.cmd_with("seek", json!({"position_ms": ms}));
+                let mut s = self.engine.state.lock().unwrap();
+                s.pos_ms = ms;
+                s.pos_ts = soloist::now_ms();
+            }
+            self.seek_drag = None;
+        }
+        let shown = self.seek_drag.map_or(pos, |v| v as f64 * dur);
+        ui.painter().text(Pos2::new(track_r.left() - 10.0, track_r.center().y), Align2::RIGHT_CENTER, fmt_ms(shown), f_semi(11.5), dim());
+        ui.painter().text(Pos2::new(track_r.right() + 10.0, track_r.center().y), Align2::LEFT_CENTER, fmt_ms(dur), f_semi(11.5), dim());
+
+        let vol = self.vol_drag.unwrap_or(st.volume as f32 / 100.0);
+        if icon_btn(ui, "mute", Pos2::new(vol_track.left() - 22.0, vol_track.center().y), 15.0, if vol <= 0.001 { I_MUTE } else { I_VOLUME }, 15.0, dim()) {
+            self.engine.cmd_with("set_volume", json!({"volume": if st.volume == 0 { 40 } else { 0 }}));
+        }
+        let (vlive, vrel) = glass_slider(ui, "vol", vol_track, vol);
+        if let Some(v) = vlive {
+            self.vol_drag = Some(v);
+            if self.last_vol_send.elapsed() > Duration::from_millis(120) {
+                self.engine.cmd_with("set_volume", json!({"volume": (v * 100.0).round() as u8}));
+                self.last_vol_send = Instant::now();
+            }
+        }
+        if vrel {
+            if let Some(v) = self.vol_drag.or(vlive) {
+                self.engine.cmd_with("set_volume", json!({"volume": (v * 100.0).round() as u8}));
+                self.engine.state.lock().unwrap().volume = (v * 100.0).round() as u8;
+            }
+            self.vol_drag = None;
+        }
+    }
+
+    fn transport(&mut self, ui: &mut egui::Ui, st: &soloist::State, c: Pos2, big: bool) {
+        let accent = rgb(self.accent);
+        let pr = if big { 26.0 } else { 19.0 };
+        let gap = if big { 76.0 } else { 52.0 };
+        let rect = Rect::from_center_size(c, Vec2::splat(pr * 2.0));
+        let resp = ui.interact(rect, ui.make_persistent_id(("transport-play", big)), Sense::click());
+        ui.painter().circle_filled(c, if resp.hovered() { pr + 1.0 } else { pr }, WHITE);
+        ui.painter().text(c + Vec2::new(if st.playing() { 0.0 } else { 1.5 }, 0.0), Align2::CENTER_CENTER, if st.playing() { I_PAUSE } else { I_PLAY }, f_icon(pr * 0.75), Color32::from_rgb(18, 16, 24));
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.toggle_play(st);
+        }
+        let s = if big { 22.0 } else { 17.0 };
+        if icon_btn(ui, "prev", c - Vec2::new(gap, 0.0), s, I_PREV, s, WHITE) {
+            self.engine.cmd("skip_prev");
+        }
+        if icon_btn(ui, "next", c + Vec2::new(gap, 0.0), s, I_NEXT, s, WHITE) {
+            self.engine.cmd("skip_next");
+        }
+        if icon_btn(ui, "shuffle", c - Vec2::new(gap * 1.95, 0.0), 16.0, I_SHUFFLE, 15.0, if st.shuffle { accent } else { dim() }) {
+            self.engine.cmd_with("set_shuffle", json!({"enabled": !st.shuffle}));
+        }
+        let (g, col) = match st.repeat.as_str() {
+            "track" => (I_REPEAT_ONE, accent),
+            "context" => (I_REPEAT, accent),
+            _ => (I_REPEAT, dim()),
+        };
+        if icon_btn(ui, "repeat", c + Vec2::new(gap * 1.95, 0.0), 16.0, g, 15.0, col) {
+            self.engine.set_repeat(match st.repeat.as_str() {
+                "off" => "context",
+                "context" => "track",
+                _ => "off",
+            });
+        }
+    }
+
+    /// The glass player bar shown on every library page.
+    fn player_bar(&mut self, ui: &mut egui::Ui, st: &soloist::State, bar: Rect) {
+        // now playing (left)
+        let art = Rect::from_min_size(Pos2::new(bar.left() + 16.0, bar.center().y - 30.0), Vec2::splat(60.0));
+        if let Some(t) = &st.track {
+            let url = if t.cover_large.is_empty() { t.cover_small.clone() } else { t.cover_large.clone() };
+            self.img(ui, &url, 160, art, 10.0);
+            let tw = bar.width() * 0.28 - 80.0;
+            let g = wrapped(ui, &t.name, f_semi(15.0), WHITE, tw, 1);
+            ui.painter().galley(Pos2::new(art.right() + 14.0, art.top() + 9.0), g, WHITE);
+            let g = wrapped(ui, &t.artists, f_reg(13.0), dim(), tw, 1);
+            ui.painter().galley(Pos2::new(art.right() + 14.0, art.top() + 32.0), g, WHITE);
+            let hit = Rect::from_min_max(art.min, Pos2::new(art.right() + 14.0 + tw, art.bottom()));
+            if ui.interact(hit, ui.make_persistent_id("bar-now"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.acts.push(Act::Go(View::Now));
+            }
+        } else {
+            ui.painter().rect_filled(art, 10.0, Color32::from_white_alpha(14));
+            ui.painter().text(art.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(22.0), faint());
+            let msg = if !st.connected { "Soloist'e bağlanılıyor…" } else { "Çalan bir şey yok" };
+            ui.painter().text(Pos2::new(art.right() + 14.0, art.center().y), Align2::LEFT_CENTER, msg, f_reg(14.0), dim());
+        }
+        // transport + seek (centre)
+        let cx = bar.center().x;
+        self.transport(ui, st, Pos2::new(cx, bar.top() + 32.0), false);
+        let tw = (bar.width() * 0.36).clamp(260.0, 560.0);
+        let track_r = Rect::from_center_size(Pos2::new(cx, bar.bottom() - 22.0), Vec2::new(tw, 6.0));
+        // right: device, now playing, volume
+        let vol_track = Rect::from_min_size(Pos2::new(bar.right() - 140.0, bar.center().y - 3.0), Vec2::new(110.0, 6.0));
+        self.seek_and_volume(ui, st, track_r, vol_track);
+        if icon_btn(ui, "to-now", Pos2::new(vol_track.left() - 62.0, bar.center().y), 16.0, I_EXPAND, 14.0, dim()) {
+            self.acts.push(Act::Go(View::Now));
+        }
+        let dot = if st.is_active { Color32::from_rgb(80, 220, 120) } else { faint() };
+        let dp = Pos2::new(vol_track.left() - 150.0, bar.center().y);
+        if bar.width() > 1000.0 {
+            ui.painter().circle_filled(dp, 3.5, dot);
+            ui.painter().text(dp + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, soloist::DEVICE_NAME, f_semi(12.0), dim());
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, side: Rect) {
+        let accent = rgb(self.accent);
+        let p = ui.painter().clone();
+        p.circle_filled(Pos2::new(side.left() + 30.0, side.top() + 34.0), 11.0, accent);
+        p.text(Pos2::new(side.left() + 30.0, side.top() + 34.0), Align2::CENTER_CENTER, I_MUSIC, f_icon(11.0), Color32::from_rgb(16, 14, 22));
+        p.text(Pos2::new(side.left() + 50.0, side.top() + 34.0), Align2::LEFT_CENTER, "Müzik", f_bold(20.0), WHITE);
+
+        let items: [(&str, &str, View); 3] = [(I_HOME, "Ana Sayfa", View::Home), (I_SEARCH, "Ara", View::Search), (I_LIBRARY, "Kütüphane", View::Library(self.lib_tab))];
+        let mut y = side.top() + 68.0;
+        for (i, (g, label, v)) in items.into_iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(side.left() + 10.0, y), Vec2::new(side.width() - 20.0, 40.0));
+            let sel = std::mem::discriminant(&self.view) == std::mem::discriminant(&v);
+            let resp = ui.interact(r, ui.make_persistent_id(("nav", i)), Sense::click());
+            if sel || resp.hovered() {
+                p.rect_filled(r, 11.0, Color32::from_white_alpha(if sel { 34 } else { 16 }));
+            }
+            p.text(Pos2::new(r.left() + 18.0, r.center().y), Align2::CENTER_CENTER, g, f_icon(17.0), if sel { WHITE } else { dim() });
+            p.text(Pos2::new(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, label, f_semi(15.0), if sel { WHITE } else { dim() });
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.acts.push(Act::Go(v));
+            }
+            y += 44.0;
+        }
+        y += 10.0;
+        p.line_segment([Pos2::new(side.left() + 20.0, y), Pos2::new(side.right() - 20.0, y)], egui::Stroke::new(1.0, Color32::from_white_alpha(28)));
+        y += 14.0;
+        p.text(Pos2::new(side.left() + 22.0, y + 8.0), Align2::LEFT_CENTER, "ÇALMA LİSTELERİ", f_semi(11.5), faint());
+        y += 24.0;
+
+        let api = self.api.clone();
+        let store = api.store.lock().unwrap();
+        if !store.logged_in {
+            let r = Rect::from_min_size(Pos2::new(side.left() + 16.0, y + 6.0), Vec2::new(side.width() - 32.0, 40.0));
+            let resp = ui.interact(r, ui.make_persistent_id("login-side"), Sense::click());
+            p.rect_filled(r, 20.0, if resp.hovered() { WHITE } else { Color32::from_white_alpha(230) });
+            p.text(r.center(), Align2::CENTER_CENTER, if store.logging_in { "Tarayıcıda giriş bekleniyor…" } else { "Spotify ile bağlan" }, f_semi(14.0), Color32::from_rgb(16, 14, 22));
+            if resp.clicked() {
+                self.acts.push(Act::Login);
+            }
+            if let Some(e) = store.errors.get("login") {
+                let g = wrapped(ui, e, f_reg(12.0), Color32::from_rgb(255, 140, 140), side.width() - 32.0, 4);
+                p.galley(Pos2::new(side.left() + 16.0, y + 56.0), g, WHITE);
+            }
+            return;
+        }
+        let list = Rect::from_min_max(Pos2::new(side.left() + 8.0, y), Pos2::new(side.right() - 8.0, side.bottom() - 10.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
+        let liked_n = store.liked_total;
+        let playlists = store.playlists.clone();
+        drop(store);
+        egui::ScrollArea::vertical().id_salt("side-list").auto_shrink([false, false]).show(&mut child, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let w = ui.available_width();
+            // Liked Songs first
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::click());
+            let sel = self.view == View::Liked;
+            if sel || resp.hovered() {
+                ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if sel { 30 } else { 14 }));
+            }
+            let a = Rect::from_min_size(r.min + Vec2::new(8.0, 7.0), Vec2::splat(40.0));
+            ui.painter().rect_filled(a, 8.0, Color32::from_rgb(92, 72, 220));
+            ui.painter().text(a.center(), Align2::CENTER_CENTER, I_HEART, f_icon(16.0), WHITE);
+            ui.painter().text(Pos2::new(a.right() + 12.0, r.top() + 18.0), Align2::LEFT_CENTER, "Beğenilen Şarkılar", f_semi(14.0), WHITE);
+            ui.painter().text(Pos2::new(a.right() + 12.0, r.top() + 37.0), Align2::LEFT_CENTER, format!("Çalma listesi · {liked_n} şarkı"), f_reg(12.0), faint());
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.acts.push(Act::Go(View::Liked));
+            }
+            for pl in &playlists {
+                let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::click());
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let sel = self.view == View::Open(Kind::Playlist, pl.id.clone());
+                if sel || resp.hovered() {
+                    ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if sel { 30 } else { 14 }));
+                }
+                let a = Rect::from_min_size(r.min + Vec2::new(8.0, 7.0), Vec2::splat(40.0));
+                let url = pl.image.clone();
+                self.img(ui, &url, 96, a, 8.0);
+                let tw = w - 72.0;
+                let g = wrapped(ui, &pl.name, f_semi(14.0), WHITE, tw, 1);
+                ui.painter().galley(Pos2::new(a.right() + 12.0, r.top() + 9.0), g, WHITE);
+                let g = wrapped(ui, &pl.sub, f_reg(12.0), faint(), tw, 1);
+                ui.painter().galley(Pos2::new(a.right() + 12.0, r.top() + 29.0), g, WHITE);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.acts.push(Act::Go(View::Open(Kind::Playlist, pl.id.clone())));
+                }
+            }
+        });
+    }
+
+    fn now_playing(&mut self, ui: &mut egui::Ui, st: &soloist::State, rect: Rect, bar: Rect, queue: Option<Rect>, art: Rect) {
+        let ca_right = queue.map_or(rect.right(), |q| q.left());
+        if icon_btn(ui, "np-back", Pos2::new(rect.left() + 40.0, rect.top() + 36.0), 18.0, I_DOWN, 16.0, WHITE) {
+            let v = self.back.pop().unwrap_or(View::Home);
+            self.view = v;
+        }
+        let (dot, status) = if !st.connected {
+            (Color32::from_rgb(255, 170, 60), if st.note.is_empty() { "Soloist'e bağlanılıyor…".to_string() } else { st.note.clone() })
+        } else {
+            let s = match st.status.as_str() {
+                "playing" => "Çalıyor",
+                "paused" => "Duraklatıldı",
+                "buffering" => "Yükleniyor…",
+                _ => "Hazır",
+            };
+            (if st.is_active { Color32::from_rgb(80, 220, 120) } else { dim() }, format!("{} · {}", soloist::DEVICE_NAME, s))
+        };
+        let sp = Pos2::new(rect.left() + 70.0, rect.top() + 36.0);
+        ui.painter().circle_filled(sp + Vec2::new(4.0, 0.0), 4.0, dot);
+        ui.painter().text(sp + Vec2::new(16.0, 0.0), Align2::LEFT_CENTER, status, f_semi(13.0), dim());
+
+        if st.track.is_none() || !self.has_cover {
+            ui.painter().rect_filled(art, 18.0, Color32::from_white_alpha(14));
+            ui.painter().text(art.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(art.width() * 0.22), Color32::from_white_alpha(90));
+        }
+        let tx = art.right() + 48.0;
+        let tw = ca_right - 48.0 - tx;
+        let mut y = art.top() + art.height() * 0.30;
+        if let Some(t) = &st.track {
+            if !st.context.is_empty() {
+                let g = wrapped(ui, &st.context.to_uppercase(), f_semi(12.0), Color32::from_white_alpha(160), tw, 1);
+                ui.painter().galley(Pos2::new(tx, y), g, WHITE);
+                y += 26.0;
+            }
+            let g = wrapped(ui, &t.name, f_bold(40.0), WHITE, tw, 2);
+            let h = g.size().y;
+            ui.painter().galley(Pos2::new(tx, y), g, WHITE);
+            y += h + 8.0;
+            let g = wrapped(ui, &t.artists, f_semi(21.0), Color32::from_white_alpha(215), tw, 1);
+            let h = g.size().y;
+            ui.painter().galley(Pos2::new(tx, y), g, WHITE);
+            y += h + 4.0;
+            let g = wrapped(ui, &t.album, f_reg(16.0), Color32::from_white_alpha(150), tw, 1);
+            ui.painter().galley(Pos2::new(tx, y), g, WHITE);
+        } else {
+            let g = wrapped(ui, "Henüz bir şey çalmıyor", f_bold(34.0), WHITE, tw, 2);
+            ui.painter().galley(Pos2::new(tx, y), g, WHITE);
+        }
+
+        // big glass control capsule
+        let track_r = Rect::from_min_size(Pos2::new(bar.left() + 70.0, bar.top() + 28.0), Vec2::new(bar.width() - 140.0, 6.0));
+        let vol_track = Rect::from_min_size(Pos2::new(bar.right() - 150.0, bar.top() + 69.0), Vec2::new(110.0, 6.0));
+        self.seek_and_volume(ui, st, track_r, vol_track);
+        self.transport(ui, st, Pos2::new(bar.center().x, bar.top() + 72.0), true);
+
+        if let Some(q) = queue {
+            let p = ui.painter();
+            p.text(Pos2::new(q.left() + 26.0, q.top() + 34.0), Align2::LEFT_CENTER, "Sıradakiler", f_bold(20.0), WHITE);
+            if !st.context.is_empty() {
+                let g = wrapped(ui, &format!("Çalınan yer: {}", st.context), f_reg(13.0), dim(), q.width() - 52.0, 1);
+                ui.painter().galley(Pos2::new(q.left() + 26.0, q.top() + 52.0), g, WHITE);
+            }
+            let mut yy = q.top() + 90.0;
+            if st.upcoming.is_empty() {
+                ui.painter().text(Pos2::new(q.left() + 26.0, yy), Align2::LEFT_TOP, "Sırada şarkı yok", f_reg(14.0), dim());
+            }
+            for it in &st.upcoming {
+                if yy + 46.0 > q.bottom() - 16.0 {
+                    break;
+                }
+                let g = wrapped(ui, &it.name, f_semi(15.0), WHITE, q.width() - 52.0, 1);
+                ui.painter().galley(Pos2::new(q.left() + 26.0, yy), g, WHITE);
+                let g = wrapped(ui, &it.artists, f_reg(13.0), dim(), q.width() - 52.0, 1);
+                ui.painter().galley(Pos2::new(q.left() + 26.0, yy + 21.0), g, WHITE);
+                if it.source == "queue" {
+                    ui.painter().circle_filled(Pos2::new(q.left() + 14.0, yy + 11.0), 3.0, rgb(self.accent));
+                }
+                yy += 52.0;
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.images.poll(&ctx);
+        let st = self.engine.state.lock().unwrap().clone();
+
+        // album art → ambient background + accent
+        let want = st.track.as_ref().map(|t| t.cover_large.clone()).unwrap_or_default();
+        if !want.is_empty() && want != self.cover_url {
+            self.cover_url = want.clone();
+            cover::load(want, self.cover_slot.clone(), ctx.clone());
+        }
+        if let Some(c) = self.cover_slot.lock().unwrap().take() {
+            if c.url == self.cover_url {
+                self.accent = c.accent;
+                self.has_cover = true;
+                *self.upload.lock().unwrap() = Some(glass::Upload { w: c.w, h: c.h, rgba: c.rgba });
+            }
+        }
+
+        // keyboard (only when no text field has focus)
+        if !ctx.egui_wants_keyboard_input() {
+            if ctx.input(|i| i.key_pressed(Key::Space)) {
+                self.toggle_play(&st);
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::ArrowRight)) {
+                self.engine.cmd("skip_next");
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::ArrowLeft)) {
+                self.engine.cmd("skip_prev");
+            }
+            if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::K)) {
+                self.go(View::Search);
+            }
+            if ctx.input(|i| i.key_pressed(Key::Escape) || (i.modifiers.alt && i.key_pressed(Key::ArrowLeft))) {
+                if let Some(v) = self.back.pop() {
+                    self.view = v;
+                }
+            }
+        }
+
+        let rect = ui.max_rect();
+        let m = 12.0;
+        let np = self.view == View::Now;
+
+        // ---- layout + glass shapes
+        let (boxes, rads, art, queue, bar, side, main) = if np {
+            let queue = (rect.width() >= 1080.0).then(|| Rect::from_min_max(Pos2::new(rect.right() - 24.0 - 330.0, rect.top() + 24.0), Pos2::new(rect.right() - 24.0, rect.bottom() - 24.0)));
+            let ca = Rect::from_min_max(rect.min, Pos2::new(queue.map_or(rect.right(), |q| q.left()), rect.bottom()));
+            let bar = Rect::from_center_size(Pos2::new(ca.center().x, ca.bottom() - 28.0 - 54.0), Vec2::new((ca.width() - 96.0).min(780.0), 108.0));
+            let avail_h = bar.top() - ca.top() - 110.0;
+            let size = avail_h.min(ca.width() * 0.44).max(140.0);
+            let art = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 72.0 + (avail_h - size) / 2.0), Vec2::splat(size));
+            let mut b = vec![[bar.center().x, bar.center().y, bar.width() / 2.0, bar.height() / 2.0]];
+            let mut r = vec![34.0];
+            if let Some(q) = queue {
+                b.push([q.center().x, q.center().y, q.width() / 2.0, q.height() / 2.0]);
+                r.push(30.0);
+            }
+            (b, r, art, queue, bar, Rect::NOTHING, Rect::NOTHING)
+        } else {
+            let bar = Rect::from_min_max(Pos2::new(rect.left() + m, rect.bottom() - m - 92.0), Pos2::new(rect.right() - m, rect.bottom() - m));
+            let side = Rect::from_min_max(Pos2::new(rect.left() + m, rect.top() + m), Pos2::new(rect.left() + m + 276.0, bar.top() - m));
+            let main = Rect::from_min_max(Pos2::new(side.right() + 28.0, rect.top() + m), Pos2::new(rect.right() - 28.0, bar.top() - m));
+            let b = vec![[side.center().x, side.center().y, side.width() / 2.0, side.height() / 2.0], [bar.center().x, bar.center().y, bar.width() / 2.0, bar.height() / 2.0]];
+            (b, vec![26.0, 30.0], Rect::from_min_size(Pos2::ZERO, Vec2::ZERO), None, bar, side, main)
+        };
+        let frame = glass::Frame {
+            boxes,
+            rads,
+            art: [art.left(), art.top(), art.width(), art.height()],
+            art_r: 18.0,
+            accent: self.accent,
+            base: [0.11, 0.09, 0.17],
+            mouse: ctx.input(|i| i.pointer.hover_pos()),
+            time: self.t0.elapsed().as_secs_f32(),
+        };
+        let gl = self.gl.clone();
+        let upload = self.upload.clone();
+        let cb = egui_glow::CallbackFn::new(move |info, painter| {
+            let up = upload.lock().unwrap().take();
+            gl.lock().unwrap().paint(painter.gl(), &info, &frame, up);
+        });
+        ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
+
+        if np {
+            self.now_playing(ui, &st, rect, bar, queue, art);
+        } else {
+            self.sidebar(ui, side);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main));
+            child.set_clip_rect(main);
+            self.page(&mut child, &st, main);
+            self.player_bar(ui, &st, bar);
+        }
+
+        // toast (playback errors)
+        let msg = std::mem::take(&mut self.api.store.lock().unwrap().toast);
+        if !msg.is_empty() {
+            self.toast_at = Some((msg, Instant::now()));
+        }
+        if let Some((m, t)) = &self.toast_at {
+            if t.elapsed() < Duration::from_secs(5) {
+                let g = wrapped(ui, m, f_semi(13.0), WHITE, 560.0, 3);
+                let r = Rect::from_center_size(Pos2::new(rect.center().x, bar.top() - 40.0), g.size() + Vec2::new(32.0, 18.0));
+                ui.painter().rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(150, 40, 50, 235));
+                ui.painter().galley(r.min + Vec2::new(16.0, 9.0), g, WHITE);
+                ctx.request_repaint_after(Duration::from_millis(500));
+            } else {
+                self.toast_at = None;
+            }
+        }
+
+        self.run_acts();
+        if let Some(due) = self.search_due {
+            if Instant::now() >= due {
+                self.search_due = None;
+                if self.search_text.trim() != self.searched {
+                    self.searched = self.search_text.trim().to_string();
+                    self.api.search(self.searched.clone());
+                }
+            } else {
+                ctx.request_repaint_after(due - Instant::now());
+            }
+        }
+        if st.playing() || self.seek_drag.is_some() || self.vol_drag.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("Müzik").with_inner_size([1380.0, 860.0]).with_min_inner_size([1040.0, 660.0]),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+    eframe::run_native("Müzik", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}

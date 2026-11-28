@@ -1,0 +1,341 @@
+//! Spotify Soloist (official headless client) over its local WebSocket API.
+//! Protocol: https://developer.spotify.com/documentation/soloist/reference/websocket-api
+//! A background thread owns the socket: it starts soloist.exe when nothing is
+//! listening, applies server events to `State`, and forwards commands.
+
+use eframe::egui;
+use serde_json::{json, Value};
+use std::net::TcpStream;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+
+pub const WS_ADDR: &str = "127.0.0.1:9090";
+pub const DEVICE_NAME: &str = "Burak PC";
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Track {
+    pub uri: String,
+    pub name: String,
+    pub artists: String,
+    pub album: String,
+    pub cover_small: String,
+    pub cover_large: String,
+    pub duration_ms: f64,
+}
+
+#[derive(Clone, Default)]
+pub struct QueueItem {
+    pub name: String,
+    pub artists: String,
+    pub source: String,
+}
+
+#[derive(Clone, Default)]
+pub struct State {
+    pub connected: bool,
+    pub logged_in: bool,
+    pub is_active: bool,
+    pub status: String,
+    pub track: Option<Track>,
+    pub context: String,
+    pub pos_ms: f64,
+    pub pos_ts: f64,
+    pub speed: f64,
+    pub volume: u8,
+    pub shuffle: bool,
+    pub repeat: String,
+    pub upcoming: Vec<QueueItem>,
+    pub error: String,
+    pub note: String,
+    /// "play" requested while another device was active: sent once the
+    /// transfer to us has finished (otherwise the transferred paused state
+    /// overrides it a few seconds later)
+    pub pending_play: Option<f64>,
+}
+
+pub fn now_ms() -> f64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+}
+
+impl State {
+    pub fn playing(&self) -> bool {
+        self.status == "playing"
+    }
+    /// position interpolated from the last anchor (same machine: no clock skew)
+    pub fn position_ms(&self) -> f64 {
+        let p = self.pos_ms + (now_ms() - self.pos_ts) * self.speed;
+        let dur = self.track.as_ref().map_or(f64::MAX, |t| t.duration_ms);
+        p.clamp(0.0, dur)
+    }
+}
+
+pub struct Engine {
+    pub state: Arc<Mutex<State>>,
+    tx: Sender<Value>,
+}
+
+impl Engine {
+    pub fn cmd(&self, command: &str) {
+        let _ = self.tx.send(json!({"type": "command", "command": command}));
+    }
+    pub fn cmd_with(&self, command: &str, extra: Value) {
+        let mut v = json!({"type": "command", "command": command});
+        if let (Some(o), Some(e)) = (v.as_object_mut(), extra.as_object()) {
+            for (k, x) in e {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+        let _ = self.tx.send(v);
+    }
+    /// Play here: if Soloist is not the active device, take over first and
+    /// resume when the transfer has landed.
+    pub fn play_here(&self) {
+        let active = self.state.lock().unwrap().is_active;
+        if active {
+            self.cmd("play");
+        } else {
+            self.state.lock().unwrap().pending_play = Some(now_ms());
+            self.cmd("activate");
+        }
+    }
+
+    pub fn set_repeat(&self, mode: &str) {
+        // order matters (see the API reference)
+        match mode {
+            "track" => {
+                self.cmd_with("set_repeat_context", json!({"enabled": false}));
+                self.cmd_with("set_repeat_track", json!({"enabled": true}));
+            }
+            "context" => {
+                self.cmd_with("set_repeat_track", json!({"enabled": false}));
+                self.cmd_with("set_repeat_context", json!({"enabled": true}));
+            }
+            _ => {
+                self.cmd_with("set_repeat_track", json!({"enabled": false}));
+                self.cmd_with("set_repeat_context", json!({"enabled": false}));
+            }
+        }
+    }
+}
+
+pub fn soloist_path() -> std::path::PathBuf {
+    std::env::var_os("MUZIK_SOLOIST")
+        .map(Into::into)
+        .unwrap_or_else(|| r"C:\proje_buyuk\muzik\soloist\bin\soloist.exe".into())
+}
+
+fn spawn_soloist() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let exe = soloist_path();
+    if !exe.exists() {
+        return Err(format!("soloist.exe bulunamadı: {}", exe.display()));
+    }
+    std::process::Command::new(&exe)
+        .args(["-n", DEVICE_NAME, "--ws", WS_ADDR, "--cache-size", "500"])
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("Soloist başlatılamadı: {e}"))
+}
+
+pub fn start(ctx: egui::Context) -> Engine {
+    let state = Arc::new(Mutex::new(State { volume: 40, repeat: "off".into(), ..Default::default() }));
+    let (tx, rx) = channel::<Value>();
+    let st = state.clone();
+    std::thread::spawn(move || run(st, rx, ctx));
+    Engine { state, tx }
+}
+
+fn run(state: Arc<Mutex<State>>, rx: Receiver<Value>, ctx: egui::Context) {
+    let mut spawned = false;
+    loop {
+        match tungstenite::connect(format!("ws://{WS_ADDR}")) {
+            Ok((mut ws, _)) => {
+                if let MaybeTlsStream::Plain(s) = ws.get_mut() {
+                    let _ = s.set_read_timeout(Some(Duration::from_millis(40)));
+                    let _ = s.set_nodelay(true);
+                }
+                {
+                    let mut s = state.lock().unwrap();
+                    s.connected = true;
+                    s.note.clear();
+                }
+                let _ = ws.send(Message::Text(json!({"type":"command","command":"get_queue","limit":20}).to_string().into()));
+                ctx.request_repaint();
+                session(&mut ws, &state, &rx, &ctx);
+                state.lock().unwrap().connected = false;
+                ctx.request_repaint();
+            }
+            Err(_) => {
+                if !spawned {
+                    spawned = true;
+                    let r = spawn_soloist();
+                    let mut s = state.lock().unwrap();
+                    s.note = match r {
+                        Ok(()) => "Soloist başlatılıyor…".into(),
+                        Err(e) => e,
+                    };
+                    ctx.request_repaint();
+                }
+                // drop commands sent while offline
+                while rx.try_recv().is_ok() {}
+                std::thread::sleep(Duration::from_millis(700));
+            }
+        }
+    }
+}
+
+fn session(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, state: &Arc<Mutex<State>>, rx: &Receiver<Value>, ctx: &egui::Context) {
+    loop {
+        while let Ok(v) = rx.try_recv() {
+            if ws.send(Message::Text(v.to_string().into())).is_err() {
+                return;
+            }
+        }
+        match ws.read() {
+            Ok(Message::Text(t)) => {
+                if let Ok(v) = serde_json::from_str::<Value>(&t) {
+                    let send_play = {
+                        let mut s = state.lock().unwrap();
+                        apply(&mut s, &v);
+                        let kind = v["type"].as_str().unwrap_or("");
+                        match s.pending_play {
+                            Some(t0) if now_ms() - t0 > 8000.0 => {
+                                s.pending_play = None;
+                                false
+                            }
+                            // transfer landed: we are active and the state snapshot arrived
+                            Some(_) if s.is_active && matches!(kind, "device_changed" | "auth_state" | "playback_state" | "playback_changed") => {
+                                s.pending_play = None;
+                                s.status != "playing"
+                            }
+                            _ => false,
+                        }
+                    };
+                    if send_play {
+                        let _ = ws.send(Message::Text(json!({"type":"command","command":"play"}).to_string().into()));
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            Ok(Message::Close(_)) => return,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(_) => return,
+        }
+    }
+}
+
+fn name_of(e: &Value) -> String {
+    e["decorations"]["identity"]["name"].as_str().unwrap_or("").to_string()
+}
+
+fn artists_of(e: &Value) -> String {
+    e["decorations"]["creators"]
+        .as_array()
+        .map(|a| a.iter().map(|c| name_of(&c["entity"])).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default()
+}
+
+fn cover_of(e: &Value, sizes: &[&str]) -> String {
+    let covers = e["decorations"]["visual_identity"]["cover"].as_array();
+    for want in sizes {
+        if let Some(c) = covers.and_then(|a| a.iter().find(|c| c["size"].as_str() == Some(want))) {
+            if let Some(u) = c["url"].as_str() {
+                return u.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+fn track_of(e: &Value) -> Option<Track> {
+    let uri = e["uri"].as_str().unwrap_or("");
+    if uri.is_empty() {
+        return None;
+    }
+    Some(Track {
+        uri: uri.to_string(),
+        name: name_of(e),
+        artists: artists_of(e),
+        album: name_of(&e["decorations"]["parent"]["entity"]),
+        cover_small: cover_of(e, &["small", "default"]),
+        cover_large: cover_of(e, &["xlarge", "large", "default"]),
+        duration_ms: e["decorations"]["playback"]["duration_ms"].as_f64().unwrap_or(0.0),
+    })
+}
+
+fn apply_position(s: &mut State, p: &Value) {
+    if let Some(ms) = p["position_ms"].as_f64() {
+        s.pos_ms = ms;
+        s.pos_ts = p["timestamp_ms"].as_f64().unwrap_or_else(now_ms);
+        s.speed = p["speed"].as_f64().unwrap_or(0.0);
+    }
+}
+
+fn apply_options(s: &mut State, o: &Value) {
+    if let Some(b) = o["shuffle"].as_bool() {
+        s.shuffle = b;
+    }
+    if let Some(r) = o["repeat"].as_str() {
+        s.repeat = r.to_string();
+    }
+}
+
+fn apply(s: &mut State, v: &Value) {
+    match v["type"].as_str().unwrap_or("") {
+        "auth_state" => {
+            s.logged_in = v["logged_in"].as_bool().unwrap_or(false);
+            s.is_active = v["is_active"].as_bool().unwrap_or(false);
+        }
+        "playback_state" => {
+            s.status = v["status"].as_str().unwrap_or("idle").to_string();
+            s.track = track_of(&v["item"]);
+            s.context = name_of(&v["context"]);
+            apply_position(s, &v["position"]);
+            if let Some(vol) = v["volume"].as_u64() {
+                s.volume = vol.min(100) as u8;
+            }
+            s.is_active = v["is_active"].as_bool().unwrap_or(s.is_active);
+            apply_options(s, &v["options"]);
+        }
+        "track_changed" => s.track = track_of(&v["item"]),
+        "playback_changed" => {
+            if let Some(st) = v["status"].as_str() {
+                s.status = st.to_string();
+            }
+        }
+        "volume_changed" => {
+            if let Some(vol) = v["volume"].as_u64() {
+                s.volume = vol.min(100) as u8;
+            }
+        }
+        "device_changed" => s.is_active = v["is_active"].as_bool().unwrap_or(s.is_active),
+        "context_changed" => s.context = name_of(&v["context"]),
+        "options_changed" => apply_options(s, &v["options"]),
+        "position_sync" => apply_position(s, &v["position"]),
+        "queue_changed" => {
+            s.upcoming = v["upcoming"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|q| QueueItem {
+                            name: name_of(&q["item"]),
+                            artists: artists_of(&q["item"]),
+                            source: q["source"].as_str().unwrap_or("").to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        "error" => s.error = v["message"].as_str().unwrap_or("hata").to_string(),
+        "command_result" => s.error.clear(),
+        _ => {}
+    }
+}

@@ -1,0 +1,560 @@
+//! Library pages: home, library, liked songs, playlist/album/artist, search.
+//! The store lock is held while drawing; anything that would lock it again
+//! (navigation, playback, API requests) is queued in `self.acts`.
+
+use crate::webapi::{Card, Kind, TrackRow};
+use crate::*;
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Vec2};
+
+const ROW_H: f32 = 56.0;
+
+fn local_hour() -> u16 {
+    let mut st = unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::SYSTEMTIME>() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st) };
+    st.wHour
+}
+
+fn greeting() -> &'static str {
+    match local_hour() {
+        5..=11 => "Günaydın",
+        12..=17 => "İyi günler",
+        18..=22 => "İyi akşamlar",
+        _ => "İyi geceler",
+    }
+}
+
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(26.0);
+    ui.label(egui::RichText::new(text).font(f_bold(22.0)).color(WHITE));
+    ui.add_space(10.0);
+}
+
+enum RowEv {
+    None,
+    Play,
+}
+
+impl App {
+    pub(crate) fn page(&mut self, ui: &mut egui::Ui, st: &soloist::State, main: Rect) {
+        // back button
+        if !self.back.is_empty() && self.view != View::Home {
+            if icon_btn(ui, "page-back", Pos2::new(main.left() + 18.0, main.top() + 26.0), 17.0, I_BACK, 14.0, WHITE) {
+                if let Some(v) = self.back.pop() {
+                    self.view = v;
+                }
+            }
+        }
+        let body = Rect::from_min_max(Pos2::new(main.left(), main.top() + 52.0), main.max);
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
+        let current = st.track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
+        let logged_in = self.api.store.lock().unwrap().logged_in;
+        if !logged_in && !matches!(self.view, View::Now) {
+            self.welcome(&mut ui, body);
+            return;
+        }
+        match self.view.clone() {
+            View::Home => self.home(&mut ui, &current),
+            View::Search => self.search_page(&mut ui, &current),
+            View::Library(t) => self.library(&mut ui, t),
+            View::Liked => self.liked(&mut ui, body, &current, st),
+            View::Open(k, id) => self.open_page(&mut ui, body, k, &id, &current, st),
+            View::Now => {}
+        }
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui, body: Rect) {
+        let c = body.center() - Vec2::new(0.0, 60.0);
+        ui.painter().text(c - Vec2::new(0.0, 60.0), Align2::CENTER_CENTER, I_MUSIC, f_icon(54.0), rgb(self.accent));
+        ui.painter().text(c, Align2::CENTER_CENTER, "Spotify kütüphanene bağlan", f_bold(30.0), WHITE);
+        let g = wrapped(ui, "Beğendiğin şarkılar, çalma listelerin, albümlerin ve arama için Spotify hesabınla bir kez giriş yap. Giriş, tarayıcıda Spotify'ın kendi sayfasında olur.", f_reg(15.0), dim(), 460.0, 4);
+        let gs = g.size();
+        ui.painter().galley(Pos2::new(c.x - gs.x / 2.0, c.y + 30.0), g, WHITE);
+        let r = Rect::from_center_size(Pos2::new(c.x, c.y + 60.0 + gs.y + 24.0), Vec2::new(220.0, 46.0));
+        let resp = ui.interact(r, ui.make_persistent_id("login-main"), Sense::click());
+        let logging = self.api.store.lock().unwrap().logging_in;
+        ui.painter().rect_filled(r, 23.0, if resp.hovered() { WHITE } else { Color32::from_white_alpha(232) });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, if logging { "Tarayıcıda bekleniyor…" } else { "Spotify ile bağlan" }, f_semi(15.0), Color32::from_rgb(16, 14, 22));
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.acts.push(Act::Login);
+        }
+        if let Some(e) = self.api.store.lock().unwrap().errors.get("login") {
+            ui.painter().text(Pos2::new(c.x, r.bottom() + 26.0), Align2::CENTER_CENTER, e, f_reg(13.0), Color32::from_rgb(255, 140, 140));
+        }
+    }
+
+    // ------------------------------------------------------------ shared widgets
+
+    fn liked_art(&self, ui: &egui::Ui, r: Rect, radius: f32) {
+        let p = ui.painter();
+        p.rect_filled(r, radius, Color32::from_rgb(80, 60, 210));
+        let top = Rect::from_min_max(r.min, Pos2::new(r.right(), r.center().y));
+        p.rect_filled(top, egui::CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 }, Color32::from_rgb(110, 84, 235));
+        p.text(r.center(), Align2::CENTER_CENTER, I_HEART, f_icon(r.width() * 0.32), WHITE);
+    }
+
+    /// One track row. Returns Play on double click / click on the number.
+    fn track_row(&mut self, ui: &mut egui::Ui, i: usize, t: &TrackRow, current: &str) -> RowEv {
+        let w = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
+        if !ui.is_rect_visible(r) {
+            return RowEv::None;
+        }
+        let playing = !current.is_empty() && t.uri == current;
+        let accent = rgb(self.accent);
+        let hovered = resp.hovered();
+        if hovered || playing {
+            ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if hovered { 20 } else { 12 }));
+        }
+        let num = Rect::from_min_size(r.min, Vec2::new(44.0, ROW_H));
+        let over_num = hovered && ui.ctx().pointer_hover_pos().is_some_and(|p| num.contains(p));
+        if hovered {
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, I_PLAY, f_icon(13.0), WHITE);
+        } else if playing {
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, I_VOLUME, f_icon(14.0), accent);
+        } else {
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, format!("{}", i + 1), f_reg(14.0), faint());
+        }
+        let art = Rect::from_min_size(Pos2::new(r.left() + 52.0, r.top() + 8.0), Vec2::splat(40.0));
+        let url = t.image.clone();
+        self.img(ui, &url, 96, art, 6.0);
+        let x0 = art.right() + 14.0;
+        let usable = w - (x0 - r.left()) - 76.0;
+        let tw = usable * 0.56;
+        let g = wrapped(ui, &t.name, f_semi(15.0), if playing { accent } else { WHITE }, tw - 12.0, 1);
+        ui.painter().galley(Pos2::new(x0, r.top() + 9.0), g, WHITE);
+        let g = wrapped(ui, &t.artist_names(), f_reg(13.0), dim(), tw - 12.0, 1);
+        ui.painter().galley(Pos2::new(x0, r.top() + 30.0), g, WHITE);
+        let g = wrapped(ui, &t.album, f_reg(13.5), dim(), usable - tw - 12.0, 1);
+        ui.painter().galley(Pos2::new(x0 + tw, r.center().y - 9.0), g, WHITE);
+        ui.painter().text(Pos2::new(r.right() - 18.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(t.duration_ms as f64), f_reg(13.5), dim());
+        let mut ev = RowEv::None;
+        if resp.double_clicked() || (resp.clicked() && over_num) {
+            ev = RowEv::Play;
+        }
+        let artists = t.artists.clone();
+        let (uri, album_id, album) = (t.uri.clone(), t.album_id.clone(), t.album.clone());
+        let mut acts = Vec::new();
+        resp.context_menu(|ui| {
+            if ui.button("Sıraya ekle").clicked() {
+                acts.push(Act::Queue(uri.clone()));
+                ui.close();
+            }
+            for (name, id) in &artists {
+                if !id.is_empty() && ui.button(format!("Sanatçıya git: {name}")).clicked() {
+                    acts.push(Act::Go(View::Open(Kind::Artist, id.clone())));
+                    ui.close();
+                }
+            }
+            if !album_id.is_empty() && ui.button(format!("Albüme git: {album}")).clicked() {
+                acts.push(Act::Go(View::Open(Kind::Album, album_id.clone())));
+                ui.close();
+            }
+        });
+        self.acts.extend(acts);
+        ev
+    }
+
+    fn table_head(&self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
+        let x0 = r.left() + 106.0;
+        let usable = w - 106.0 - 76.0;
+        let p = ui.painter();
+        p.text(Pos2::new(r.left() + 22.0, r.center().y), Align2::CENTER_CENTER, "#", f_semi(12.0), faint());
+        p.text(Pos2::new(x0, r.center().y), Align2::LEFT_CENTER, "BAŞLIK", f_semi(11.5), faint());
+        p.text(Pos2::new(x0 + usable * 0.56, r.center().y), Align2::LEFT_CENTER, "ALBÜM", f_semi(11.5), faint());
+        p.text(Pos2::new(r.right() - 18.0, r.center().y), Align2::RIGHT_CENTER, "SÜRE", f_semi(11.5), faint());
+        p.line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, Color32::from_white_alpha(26)));
+    }
+
+    /// Virtualised table (thousands of rows stay smooth).
+    fn track_table(&mut self, ui: &mut egui::Ui, salt: &str, rows: &[TrackRow], ctx_uri: Option<&str>, current: &str) {
+        self.table_head(ui);
+        ui.add_space(6.0);
+        let mut play: Option<usize> = None;
+        egui::ScrollArea::vertical().id_salt(salt).auto_shrink([false, false]).show_rows(ui, ROW_H, rows.len(), |ui, range| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for i in range {
+                if let RowEv::Play = self.track_row(ui, i, &rows[i], current) {
+                    play = Some(i);
+                }
+            }
+            ui.add_space(24.0);
+        });
+        if let Some(i) = play {
+            self.play_row(rows, i, ctx_uri);
+        }
+    }
+
+    fn play_row(&mut self, rows: &[TrackRow], i: usize, ctx_uri: Option<&str>) {
+        match ctx_uri {
+            Some(c) if !c.is_empty() => self.acts.push(Act::PlayCtx(c.to_string(), Some(rows[i].uri.clone()))),
+            _ => {
+                let end = (i + 100).min(rows.len());
+                self.acts.push(Act::PlayUris(rows[i..end].iter().map(|r| r.uri.clone()).collect(), 0));
+            }
+        }
+    }
+
+    /// Grid of playlist/album/artist cards.
+    /// `uid` is passed in: callers often hold the store lock (re-locking deadlocks).
+    fn card_grid(&mut self, ui: &mut egui::Ui, salt: &str, cards: &[Card], max: usize, uid: &str) {
+        let w = ui.available_width();
+        let gap = 18.0;
+        let cols = ((w + gap) / (190.0 + gap)).floor().max(1.0) as usize;
+        let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+        let ch = cw + 62.0;
+        let n = cards.len().min(max);
+        if n == 0 {
+            return;
+        }
+        let rows = n.div_ceil(cols);
+        let (grid, _) = ui.allocate_exact_size(Vec2::new(w, rows as f32 * (ch + gap)), Sense::hover());
+        let accent = rgb(self.accent);
+        for (i, c) in cards.iter().take(n).enumerate() {
+            let r = Rect::from_min_size(grid.min + Vec2::new((i % cols) as f32 * (cw + gap), (i / cols) as f32 * (ch + gap)), Vec2::new(cw, ch));
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            let resp = ui.interact(r, ui.make_persistent_id((salt, i)), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(r.expand(8.0), 14.0, Color32::from_white_alpha(16));
+            }
+            let round = c.kind == Kind::Artist;
+            let art = Rect::from_min_size(r.min, Vec2::splat(cw));
+            let radius = if round { cw / 2.0 } else { 12.0 };
+            if c.id == "__liked" {
+                self.liked_art(ui, art, radius);
+            } else {
+                let url = c.image.clone();
+                self.img(ui, &url, 300, art, radius);
+            }
+            let g = wrapped(ui, &c.name, f_semi(15.0), WHITE, cw, 1);
+            ui.painter().galley(Pos2::new(r.left() + if round { (cw - g.size().x) / 2.0 } else { 0.0 }, art.bottom() + 10.0), g, WHITE);
+            let g = wrapped(ui, &c.sub, f_reg(13.0), dim(), cw, 1);
+            ui.painter().galley(Pos2::new(r.left() + if round { (cw - g.size().x) / 2.0 } else { 0.0 }, art.bottom() + 32.0), g, WHITE);
+            let mut played = false;
+            if resp.hovered() {
+                let pc = art.right_bottom() - Vec2::new(30.0, 30.0);
+                if play_btn(ui, &format!("{salt}-p{i}"), pc, 22.0, accent, false) {
+                    played = true;
+                    let ctx = if c.id == "__liked" { format!("spotify:user:{uid}:collection") } else { c.uri.clone() };
+                    self.acts.push(Act::PlayCtx(ctx, None));
+                }
+            }
+            if !played && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if c.id == "__liked" {
+                    self.acts.push(Act::Go(View::Liked));
+                } else {
+                    self.acts.push(Act::Go(View::Open(c.kind, c.id.clone())));
+                }
+            }
+        }
+    }
+
+    /// Big page header: artwork, type, title, subtitle, play + shuffle.
+    /// Returns (play clicked, shuffle clicked).
+    fn header(&mut self, ui: &mut egui::Ui, image: Option<&str>, round: bool, kind: &str, title: &str, sub: &str, is_ctx_playing: bool) -> (bool, bool) {
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 220.0), Sense::hover());
+        let art = Rect::from_min_size(r.min, Vec2::splat(200.0));
+        let radius = if round { 100.0 } else { 14.0 };
+        match image {
+            Some(url) => {
+                let url = url.to_string();
+                self.img(ui, &url, 300, art, radius);
+            }
+            None => self.liked_art(ui, art, radius),
+        }
+        let x = art.right() + 30.0;
+        let tw = r.right() - x - 10.0;
+        let p = ui.painter();
+        p.text(Pos2::new(x, art.top() + 34.0), Align2::LEFT_CENTER, kind, f_semi(12.5), dim());
+        let g = wrapped(ui, title, f_bold(if title.chars().count() > 24 { 38.0 } else { 52.0 }), WHITE, tw, 2);
+        let th = g.size().y;
+        ui.painter().galley(Pos2::new(x, art.top() + 50.0), g, WHITE);
+        let g = wrapped(ui, sub, f_reg(15.0), dim(), tw, 1);
+        ui.painter().galley(Pos2::new(x, art.top() + 58.0 + th), g, WHITE);
+        let accent = rgb(self.accent);
+        let pc = Pos2::new(x + 28.0, art.bottom() - 28.0);
+        let play = play_btn(ui, &format!("hdr-{title}"), pc, 28.0, accent, is_ctx_playing);
+        let shuffle = icon_btn(ui, &format!("hdr-sh-{title}"), pc + Vec2::new(62.0, 0.0), 20.0, I_SHUFFLE, 18.0, dim());
+        (play, shuffle)
+    }
+
+    // ------------------------------------------------------------ pages
+
+    fn home(&mut self, ui: &mut egui::Ui, current: &str) {
+        let api = self.api.clone();
+        let store = api.store.lock().unwrap();
+        egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
+            let name = store.user_name.split_whitespace().next().unwrap_or("").to_string();
+            let hello = if name.is_empty() { greeting().to_string() } else { format!("{}, {name}", greeting()) };
+            ui.label(egui::RichText::new(hello).font(f_bold(34.0)).color(WHITE));
+            ui.add_space(18.0);
+
+            // quick tiles: liked + first playlists
+            let w = ui.available_width();
+            let cols = if w > 1100.0 { 4 } else { 2 };
+            let gap = 14.0;
+            let tw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+            let mut tiles: Vec<Card> = vec![Card { id: "__liked".into(), name: "Beğenilen Şarkılar".into(), ..Default::default() }];
+            tiles.extend(store.playlists.iter().take(cols * 2 - 1).cloned());
+            let rows = tiles.len().div_ceil(cols);
+            let (grid, _) = ui.allocate_exact_size(Vec2::new(w, rows as f32 * (64.0 + gap)), Sense::hover());
+            let accent = rgb(self.accent);
+            let uid = store.user_id.clone();
+            for (i, c) in tiles.iter().enumerate() {
+                let r = Rect::from_min_size(grid.min + Vec2::new((i % cols) as f32 * (tw + gap), (i / cols) as f32 * (64.0 + gap)), Vec2::new(tw, 64.0));
+                let resp = ui.interact(r, ui.make_persistent_id(("tile", i)), Sense::click());
+                ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if resp.hovered() { 34 } else { 20 }));
+                let art = Rect::from_min_size(r.min, Vec2::splat(64.0));
+                if c.id == "__liked" {
+                    self.liked_art(ui, art, 10.0);
+                } else {
+                    let url = c.image.clone();
+                    self.img(ui, &url, 160, art, 10.0);
+                }
+                let g = wrapped(ui, &c.name, f_semi(15.0), WHITE, tw - 130.0, 2);
+                let gh = g.size().y;
+                ui.painter().galley(Pos2::new(art.right() + 14.0, r.center().y - gh / 2.0), g, WHITE);
+                let mut played = false;
+                if resp.hovered() && play_btn(ui, &format!("tile-p{i}"), Pos2::new(r.right() - 30.0, r.center().y), 18.0, accent, false) {
+                    played = true;
+                    let ctx = if c.id == "__liked" { format!("spotify:user:{uid}:collection") } else { c.uri.clone() };
+                    self.acts.push(Act::PlayCtx(ctx, None));
+                }
+                if !played && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.acts.push(if c.id == "__liked" { Act::Go(View::Liked) } else { Act::Go(View::Open(Kind::Playlist, c.id.clone())) });
+                }
+            }
+
+            if !store.recent.is_empty() {
+                section(ui, "Son çalınanlar");
+                // track cards: one row
+                let w = ui.available_width();
+                let gap = 18.0;
+                let cols = ((w + gap) / (170.0 + gap)).floor().max(1.0) as usize;
+                let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+                let (row, _) = ui.allocate_exact_size(Vec2::new(w, cw + 60.0), Sense::hover());
+                let recent = store.recent.clone();
+                for (i, t) in recent.iter().take(cols).enumerate() {
+                    let r = Rect::from_min_size(row.min + Vec2::new(i as f32 * (cw + gap), 0.0), Vec2::new(cw, cw + 60.0));
+                    let resp = ui.interact(r, ui.make_persistent_id(("recent", i)), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r.expand(8.0), 14.0, Color32::from_white_alpha(16));
+                    }
+                    let art = Rect::from_min_size(r.min, Vec2::splat(cw));
+                    let url = if t.image_large.is_empty() { t.image.clone() } else { t.image_large.clone() };
+                    self.img(ui, &url, 300, art, 12.0);
+                    let playing = t.uri == current;
+                    let g = wrapped(ui, &t.name, f_semi(15.0), if playing { accent } else { WHITE }, cw, 1);
+                    ui.painter().galley(Pos2::new(r.left(), art.bottom() + 10.0), g, WHITE);
+                    let g = wrapped(ui, &t.artist_names(), f_reg(13.0), dim(), cw, 1);
+                    ui.painter().galley(Pos2::new(r.left(), art.bottom() + 32.0), g, WHITE);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.play_row(&recent, i, None);
+                    }
+                }
+            }
+            if !store.top_artists.is_empty() {
+                section(ui, "En çok dinlediğin sanatçılar");
+                let a = store.top_artists.clone();
+                let cols = ((ui.available_width() + 18.0) / 208.0).floor().max(1.0) as usize;
+                self.card_grid(ui, "top", &a, cols, &uid);
+            }
+            if !store.playlists.is_empty() {
+                section(ui, "Çalma listelerin");
+                let p = store.playlists.clone();
+                self.card_grid(ui, "home-pl", &p, 24, &uid);
+            }
+            ui.add_space(30.0);
+        });
+    }
+
+    fn library(&mut self, ui: &mut egui::Ui, tab: u8) {
+        let api = self.api.clone();
+        let store = api.store.lock().unwrap();
+        ui.label(egui::RichText::new("Kütüphane").font(f_bold(34.0)).color(WHITE));
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            for (i, t) in ["Çalma listeleri", "Albümler", "Sanatçılar"].iter().enumerate() {
+                let sel = tab as usize == i;
+                let g = wrapped(ui, t, f_semi(14.0), if sel { Color32::from_rgb(16, 14, 22) } else { WHITE }, 300.0, 1);
+                let (r, resp) = ui.allocate_exact_size(g.size() + Vec2::new(30.0, 16.0), Sense::click());
+                ui.painter().rect_filled(r, r.height() / 2.0, if sel { WHITE } else { Color32::from_white_alpha(if resp.hovered() { 40 } else { 24 }) });
+                ui.painter().galley(r.min + Vec2::new(15.0, 8.0), g, WHITE);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.lib_tab = i as u8;
+                    self.acts.push(Act::Go(View::Library(i as u8)));
+                }
+                ui.add_space(4.0);
+            }
+        });
+        ui.add_space(18.0);
+        let (cards, err_key, empty) = match tab {
+            0 => {
+                let mut v = vec![Card { id: "__liked".into(), name: "Beğenilen Şarkılar".into(), sub: format!("{} şarkı", store.liked_total), ..Default::default() }];
+                v.extend(store.playlists.iter().cloned());
+                (v, "playlists", "Çalma listesi yok")
+            }
+            1 => (store.albums.clone(), "albums", "Kaydedilmiş albüm yok"),
+            _ => (store.artists.clone(), "artists", "Takip edilen sanatçı yok"),
+        };
+        let err = store.errors.get(err_key).cloned();
+        let uid = store.user_id.clone();
+        drop(store);
+        egui::ScrollArea::vertical().id_salt(("lib", tab)).auto_shrink([false, false]).show(ui, |ui| {
+            if let Some(e) = err {
+                ui.label(egui::RichText::new(e).font(f_reg(14.0)).color(Color32::from_rgb(255, 150, 150)));
+            } else if cards.is_empty() {
+                ui.label(egui::RichText::new(empty).font(f_reg(15.0)).color(dim()));
+            }
+            self.card_grid(ui, &format!("lib{tab}"), &cards, usize::MAX, &uid);
+            ui.add_space(30.0);
+        });
+    }
+
+    fn liked(&mut self, ui: &mut egui::Ui, _body: Rect, current: &str, st: &soloist::State) {
+        let api = self.api.clone();
+        let store = api.store.lock().unwrap();
+        let ctx = format!("spotify:user:{}:collection", store.user_id);
+        let sub = format!("{} · {} şarkı{}", store.user_name, store.liked_total, if store.liked_loading { " · yükleniyor…" } else { "" });
+        let ctx_playing = st.playing() && st.context.eq_ignore_ascii_case("Liked Songs");
+        let (play, shuffle) = self.header(ui, None, false, "ÇALMA LİSTESİ", "Beğenilen Şarkılar", &sub, ctx_playing);
+        if play {
+            if ctx_playing {
+                self.engine.cmd("pause");
+            } else {
+                self.acts.push(Act::PlayCtx(ctx.clone(), None));
+            }
+        }
+        if shuffle {
+            self.engine.cmd_with("set_shuffle", json!({"enabled": true}));
+            self.acts.push(Act::PlayCtx(ctx.clone(), None));
+        }
+        if let Some(e) = store.errors.get("liked") {
+            ui.label(egui::RichText::new(e).font(f_reg(14.0)).color(Color32::from_rgb(255, 150, 150)));
+        }
+        self.track_table(ui, "liked", &store.liked, Some(&ctx), current);
+    }
+
+    fn open_page(&mut self, ui: &mut egui::Ui, _body: Rect, kind: Kind, id: &str, current: &str, st: &soloist::State) {
+        let api = self.api.clone();
+        let key = format!("{kind:?}:{id}");
+        let store = api.store.lock().unwrap();
+        let Some(page) = store.pages.get(&key) else {
+            drop(store);
+            self.api.open(kind, id);
+            return;
+        };
+        if page.loading {
+            ui.label(egui::RichText::new("Yükleniyor…").font(f_reg(16.0)).color(dim()));
+            return;
+        }
+        let label = match kind {
+            Kind::Playlist => "ÇALMA LİSTESİ",
+            Kind::Album => "ALBÜM",
+            Kind::Artist => "SANATÇI",
+        };
+        let sub = match kind {
+            Kind::Playlist if !page.tracks.is_empty() => format!("{} · {} şarkı", page.sub, page.tracks.len()),
+            _ => page.sub.clone(),
+        };
+        let ctx_playing = st.playing() && !page.title.is_empty() && st.context == page.title;
+        let image = page.image.clone();
+        let (play, shuffle) = self.header(ui, Some(&image), kind == Kind::Artist, label, &page.title.clone(), &sub, ctx_playing);
+        if play {
+            if ctx_playing {
+                self.engine.cmd("pause");
+            } else {
+                self.acts.push(Act::PlayCtx(page.uri.clone(), None));
+            }
+        }
+        if shuffle {
+            self.engine.cmd_with("set_shuffle", json!({"enabled": true}));
+            self.acts.push(Act::PlayCtx(page.uri.clone(), None));
+        }
+        if !page.note.is_empty() {
+            let g = wrapped(ui, &page.note, f_reg(14.0), Color32::from_rgb(255, 190, 150), ui.available_width(), 3);
+            let (r, _) = ui.allocate_exact_size(g.size() + Vec2::new(0.0, 12.0), Sense::hover());
+            ui.painter().galley(r.min, g, WHITE);
+        }
+        match kind {
+            Kind::Artist => {
+                let cards = page.cards.clone();
+                drop(store);
+                egui::ScrollArea::vertical().id_salt(("artist", id)).auto_shrink([false, false]).show(ui, |ui| {
+                    section(ui, "Diskografi");
+                    self.card_grid(ui, &format!("disc-{id}"), &cards, usize::MAX, "");
+                    ui.add_space(30.0);
+                });
+            }
+            _ => {
+                let uri = page.uri.clone();
+                self.track_table(ui, &key, &page.tracks, Some(&uri), current);
+            }
+        }
+    }
+
+    fn search_page(&mut self, ui: &mut egui::Ui, current: &str) {
+        let w = ui.available_width().min(560.0);
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
+        ui.painter().rect_filled(r, 23.0, Color32::from_white_alpha(30));
+        ui.painter().text(Pos2::new(r.left() + 22.0, r.center().y), Align2::CENTER_CENTER, I_SEARCH, f_icon(15.0), dim());
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(Pos2::new(r.left() + 42.0, r.top() + 11.0), Pos2::new(r.right() - 16.0, r.bottom() - 8.0))));
+        let resp = child.add(egui::TextEdit::singleline(&mut self.search_text).hint_text("Ne dinlemek istiyorsun?").font(f_reg(16.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+        if !resp.has_focus() && self.search_text.is_empty() {
+            resp.request_focus();
+        }
+        if resp.changed() {
+            self.search_due = Some(Instant::now() + Duration::from_millis(350));
+        }
+        ui.add_space(14.0);
+
+        let api = self.api.clone();
+        let store = api.store.lock().unwrap();
+        if let Some(e) = store.errors.get("search") {
+            ui.label(egui::RichText::new(e).font(f_reg(14.0)).color(Color32::from_rgb(255, 150, 150)));
+        }
+        if store.search_loading {
+            ui.label(egui::RichText::new("Aranıyor…").font(f_reg(14.0)).color(dim()));
+        }
+        let Some((q, res)) = store.search.clone() else {
+            ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));
+            return;
+        };
+        drop(store);
+        egui::ScrollArea::vertical().id_salt(("search", q.clone())).auto_shrink([false, false]).show(ui, |ui| {
+            if !res.tracks.is_empty() {
+                section(ui, "Şarkılar");
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut play = None;
+                for (i, t) in res.tracks.iter().enumerate() {
+                    if let RowEv::Play = self.track_row(ui, i, t, current) {
+                        play = Some(i);
+                    }
+                }
+                if let Some(i) = play {
+                    self.play_row(&res.tracks, i, None);
+                }
+            }
+            if !res.artists.is_empty() {
+                section(ui, "Sanatçılar");
+                self.card_grid(ui, "s-art", &res.artists, 10, "");
+            }
+            if !res.albums.is_empty() {
+                section(ui, "Albümler");
+                self.card_grid(ui, "s-alb", &res.albums, 10, "");
+            }
+            if !res.playlists.is_empty() {
+                section(ui, "Çalma listeleri");
+                self.card_grid(ui, "s-pl", &res.playlists, 10, "");
+            }
+            if res.tracks.is_empty() && res.artists.is_empty() && res.albums.is_empty() && res.playlists.is_empty() {
+                ui.label(egui::RichText::new(format!("“{q}” için sonuç yok")).font(f_reg(15.0)).color(dim()));
+            }
+            ui.add_space(30.0);
+        });
+    }
+}

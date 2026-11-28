@@ -1,0 +1,738 @@
+//! Spotify Web API (user's own developer app, Development Mode).
+//! Login: Authorization Code + PKCE in the browser (Spotify's own page);
+//! tokens live in %APPDATA%\muzik\spotify_token.json and refresh themselves.
+//! Everything the UI shows from the library goes through `Store`.
+
+use eframe::egui;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+pub const CLIENT_ID: &str = "3d61b8a6fb274bc99fe1b27b3240a74c";
+const REDIRECT: &str = "http://127.0.0.1:8898/callback";
+const SCOPES: &str = "user-read-private user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-read-recently-played user-top-read user-follow-read user-read-playback-state user-modify-playback-state";
+const API: &str = "https://api.spotify.com/v1";
+
+#[derive(Clone, Default, Debug)]
+pub struct TrackRow {
+    pub uri: String,
+    pub name: String,
+    pub artists: Vec<(String, String)>, // (name, id)
+    pub album: String,
+    pub album_id: String,
+    pub image: String,
+    /// bigger artwork for cards (rows use `image`)
+    pub image_large: String,
+    pub duration_ms: u64,
+}
+
+impl TrackRow {
+    pub fn artist_names(&self) -> String {
+        self.artists.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Kind {
+    #[default]
+    Playlist,
+    Album,
+    Artist,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct Card {
+    pub kind: Kind,
+    pub id: String,
+    pub uri: String,
+    pub name: String,
+    pub sub: String,
+    pub image: String,
+    pub owned: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Page {
+    pub kind: Kind,
+    pub title: String,
+    pub sub: String,
+    pub image: String,
+    pub uri: String,
+    pub tracks: Vec<TrackRow>,
+    pub cards: Vec<Card>,
+    pub note: String,
+    pub loading: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct SearchRes {
+    pub tracks: Vec<TrackRow>,
+    pub artists: Vec<Card>,
+    pub albums: Vec<Card>,
+    pub playlists: Vec<Card>,
+}
+
+#[derive(Default)]
+pub struct Store {
+    pub logged_in: bool,
+    pub logging_in: bool,
+    pub user_name: String,
+    pub user_id: String,
+    pub playlists: Vec<Card>,
+    pub playlists_loaded: bool,
+    pub liked: Vec<TrackRow>,
+    pub liked_total: usize,
+    pub liked_loading: bool,
+    pub albums: Vec<Card>,
+    pub artists: Vec<Card>,
+    pub recent: Vec<TrackRow>,
+    pub top_artists: Vec<Card>,
+    pub pages: HashMap<String, Page>,
+    pub search: Option<(String, SearchRes)>,
+    pub search_loading: bool,
+    pub errors: HashMap<String, String>,
+    pub device_id: Option<String>,
+    pub toast: String,
+}
+
+#[derive(Clone)]
+struct Token {
+    access: String,
+    refresh: String,
+    expires: f64,
+}
+
+pub struct Api {
+    tok: Mutex<Option<Token>>,
+    pub store: Mutex<Store>,
+    ctx: egui::Context,
+}
+
+fn token_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("muzik").join("spotify_token.json")
+}
+
+/// Append a line to %APPDATA%\muzik\muzik.log (no tokens or codes are written).
+pub fn log(msg: &str) {
+    let p = token_path().with_file_name("muzik.log");
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+        let _ = writeln!(f, "{:.0} {msg}", now());
+    }
+}
+
+fn now() -> f64 {
+    crate::soloist::now_ms() / 1000.0
+}
+
+fn enc(s: &str) -> String {
+    let mut o = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
+            _ => o.push_str(&format!("%{b:02X}")),
+        }
+    }
+    o
+}
+
+fn rand_str(n: usize) -> String {
+    const CH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut buf = vec![0u8; n];
+    getrandom::fill(&mut buf).expect("rng");
+    buf.iter().map(|b| CH[(*b as usize) % CH.len()] as char).collect()
+}
+
+/// Prefer Chrome (where the user's Spotify session lives) so the consent
+/// page needs one click instead of a fresh Apple/passkey sign-in; fall back
+/// to the default browser.
+fn open_browser(url: &str) {
+    use std::os::windows::process::CommandExt;
+    let chrome = [std::env::var("ProgramFiles").unwrap_or_default(), std::env::var("ProgramFiles(x86)").unwrap_or_default(), std::env::var("LOCALAPPDATA").unwrap_or_default()]
+        .into_iter()
+        .map(|b| std::path::PathBuf::from(b).join(r"Google\Chrome\Application\chrome.exe"))
+        .find(|p| p.exists());
+    if let Some(c) = chrome {
+        if std::process::Command::new(c).arg(url).spawn().is_ok() {
+            return;
+        }
+    }
+    let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn();
+}
+
+// ---------------------------------------------------------------- parsing
+
+fn best_image(imgs: &Value, want: u64) -> String {
+    let Some(a) = imgs.as_array() else { return String::new() };
+    // images come largest first; take the smallest that is still >= want
+    let mut best: Option<(u64, &str)> = None;
+    for i in a {
+        let w = i["width"].as_u64().unwrap_or(640);
+        let u = i["url"].as_str().unwrap_or("");
+        if u.is_empty() {
+            continue;
+        }
+        let better = match best {
+            None => true,
+            Some((bw, _)) => (w >= want && (bw < want || w < bw)) || (bw < want && w > bw),
+        };
+        if better {
+            best = Some((w, u));
+        }
+    }
+    best.map(|b| b.1.to_string()).unwrap_or_default()
+}
+
+pub fn track_of(t: &Value) -> Option<TrackRow> {
+    let uri = t["uri"].as_str()?;
+    if !uri.starts_with("spotify:track:") && !uri.starts_with("spotify:episode:") {
+        return None;
+    }
+    Some(TrackRow {
+        uri: uri.to_string(),
+        name: t["name"].as_str().unwrap_or("").to_string(),
+        artists: t["artists"]
+            .as_array()
+            .map(|a| a.iter().map(|x| (x["name"].as_str().unwrap_or("").to_string(), x["id"].as_str().unwrap_or("").to_string())).collect())
+            .unwrap_or_default(),
+        album: t["album"]["name"].as_str().unwrap_or("").to_string(),
+        album_id: t["album"]["id"].as_str().unwrap_or("").to_string(),
+        image: best_image(&t["album"]["images"], 64),
+        image_large: best_image(&t["album"]["images"], 300),
+        duration_ms: t["duration_ms"].as_u64().unwrap_or(0),
+    })
+}
+
+fn card_of(v: &Value, kind: Kind, me: &str) -> Option<Card> {
+    let id = v["id"].as_str()?.to_string();
+    let sub = match kind {
+        Kind::Playlist => format!("Çalma listesi · {}", v["owner"]["display_name"].as_str().unwrap_or("")),
+        Kind::Album => {
+            let year = v["release_date"].as_str().unwrap_or("").get(..4).unwrap_or("").to_string();
+            let art = v["artists"].as_array().and_then(|a| a.first()).and_then(|a| a["name"].as_str()).unwrap_or("").to_string();
+            if year.is_empty() { art } else { format!("{year} · {art}") }
+        }
+        Kind::Artist => "Sanatçı".to_string(),
+    };
+    Some(Card {
+        kind,
+        uri: v["uri"].as_str().unwrap_or("").to_string(),
+        name: v["name"].as_str().unwrap_or("").to_string(),
+        sub,
+        image: best_image(&v["images"], 300),
+        owned: kind == Kind::Playlist && (v["owner"]["id"].as_str() == Some(me) || v["collaborative"].as_bool() == Some(true)),
+        id,
+    })
+}
+
+// ---------------------------------------------------------------- api
+
+impl Api {
+    pub fn new(ctx: egui::Context) -> Arc<Api> {
+        let tok = std::fs::read_to_string(token_path()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| {
+            Some(Token { access: v["access"].as_str()?.to_string(), refresh: v["refresh"].as_str()?.to_string(), expires: v["expires"].as_f64().unwrap_or(0.0) })
+        });
+        let api = Arc::new(Api { tok: Mutex::new(tok.clone()), store: Mutex::new(Store::default()), ctx });
+        if tok.is_some() {
+            api.store.lock().unwrap().logged_in = true;
+            api.load_basics();
+        }
+        api
+    }
+
+    fn save_token(&self, t: &Token) {
+        let p = token_path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, json!({"access": t.access, "refresh": t.refresh, "expires": t.expires}).to_string());
+    }
+
+    fn token_from(&self, v: &Value, old_refresh: Option<String>) -> Option<Token> {
+        let t = Token {
+            access: v["access_token"].as_str()?.to_string(),
+            refresh: v["refresh_token"].as_str().map(String::from).or(old_refresh)?,
+            expires: now() + v["expires_in"].as_f64().unwrap_or(3600.0) - 60.0,
+        };
+        self.save_token(&t);
+        *self.tok.lock().unwrap() = Some(t.clone());
+        Some(t)
+    }
+
+    fn access(&self) -> Result<String, String> {
+        let cur = self.tok.lock().unwrap().clone().ok_or("Spotify'a giriş yapılmadı")?;
+        if now() < cur.expires {
+            return Ok(cur.access);
+        }
+        let r = ureq::post("https://accounts.spotify.com/api/token")
+            .timeout(Duration::from_secs(15))
+            .send_form(&[("grant_type", "refresh_token"), ("refresh_token", &cur.refresh), ("client_id", CLIENT_ID)]);
+        match r {
+            Ok(resp) => {
+                let v: Value = resp.into_json().map_err(|e| e.to_string())?;
+                self.token_from(&v, Some(cur.refresh)).map(|t| t.access).ok_or_else(|| "token yenilenemedi".into())
+            }
+            Err(ureq::Error::Status(400, _)) => {
+                // refresh token revoked: log in again
+                *self.tok.lock().unwrap() = None;
+                let _ = std::fs::remove_file(token_path());
+                self.store.lock().unwrap().logged_in = false;
+                Err("Spotify oturumu sona erdi, tekrar giriş yapın".into())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn call(&self, method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
+        let full = if url.starts_with("http") { url.to_string() } else { format!("{API}{url}") };
+        for _ in 0..3 {
+            let tok = self.access()?;
+            let req = ureq::request(method, &full).timeout(Duration::from_secs(20)).set("Authorization", &format!("Bearer {tok}"));
+            let res = match &body {
+                Some(b) => req.send_json(b.clone()),
+                None if method == "GET" => req.call(),
+                None => req.send_bytes(&[]),
+            };
+            match res {
+                Ok(r) => {
+                    let mut s = String::new();
+                    let _ = r.into_reader().take(16 << 20).read_to_string(&mut s);
+                    return Ok(if s.trim().is_empty() { Value::Null } else { serde_json::from_str(&s).unwrap_or(Value::Null) });
+                }
+                Err(ureq::Error::Status(429, r)) => {
+                    let wait = r.header("Retry-After").and_then(|v| v.parse::<u64>().ok()).unwrap_or(2).min(30);
+                    std::thread::sleep(Duration::from_secs(wait));
+                }
+                Err(ureq::Error::Status(401, _)) => {
+                    if let Some(t) = self.tok.lock().unwrap().as_mut() {
+                        t.expires = 0.0;
+                    }
+                }
+                Err(ureq::Error::Status(code, r)) => {
+                    let msg = r.into_json::<Value>().ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or_default();
+                    return Err(match code {
+                        403 => format!("Spotify bu bölüme izin vermiyor (403{})", if msg.is_empty() { String::new() } else { format!(": {msg}") }),
+                        404 => "bulunamadı (404)".to_string(),
+                        _ => format!("Spotify hatası {code}: {msg}"),
+                    });
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("Spotify yanıt vermedi".into())
+    }
+
+    pub fn get(&self, url: &str) -> Result<Value, String> {
+        self.call("GET", url, None)
+    }
+
+    fn set_err(&self, key: &str, e: String) {
+        let mut s = self.store.lock().unwrap();
+        s.errors.insert(key.to_string(), e);
+        drop(s);
+        self.ctx.request_repaint();
+    }
+
+    fn spawn(self: &Arc<Self>, f: impl FnOnce(&Arc<Api>) + Send + 'static) {
+        let me = self.clone();
+        std::thread::spawn(move || {
+            f(&me);
+            me.ctx.request_repaint();
+        });
+    }
+
+    // ------------------------------------------------------------ login
+
+    pub fn login(self: &Arc<Self>) {
+        {
+            let mut s = self.store.lock().unwrap();
+            if s.logging_in {
+                return;
+            }
+            s.logging_in = true;
+        }
+        self.spawn(|api| {
+            log("login: start");
+            let r = api.login_flow();
+            log(&format!("login: result {:?}", r));
+            let mut s = api.store.lock().unwrap();
+            s.logging_in = false;
+            match r {
+                Ok(()) => {
+                    s.logged_in = true;
+                    s.errors.remove("login");
+                    drop(s);
+                    api.load_basics();
+                }
+                Err(e) => {
+                    s.errors.insert("login".into(), e);
+                }
+            }
+        });
+    }
+
+    fn login_flow(&self) -> Result<(), String> {
+        use base64::Engine;
+        use sha2::Digest;
+        let verifier = rand_str(64);
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()));
+        let state = rand_str(16);
+        let listener = std::net::TcpListener::bind("127.0.0.1:8898").map_err(|e| format!("8898 portu açılamadı: {e}"))?;
+        let url = format!(
+            "https://accounts.spotify.com/authorize?client_id={CLIENT_ID}&response_type=code&redirect_uri={}&code_challenge_method=S256&code_challenge={challenge}&state={state}&scope={}",
+            enc(REDIRECT),
+            enc(SCOPES)
+        );
+        open_browser(&url);
+        log("login: browser opened, waiting for callback on 127.0.0.1:8898");
+        listener.set_nonblocking(false).ok();
+        let deadline = std::time::Instant::now() + Duration::from_secs(300);
+        let code = loop {
+            if std::time::Instant::now() > deadline {
+                return Err("giriş zaman aşımına uğradı".into());
+            }
+            let (mut sock, _) = listener.accept().map_err(|e| e.to_string())?;
+            let mut line = String::new();
+            BufReader::new(&sock).read_line(&mut line).ok();
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            log(&format!("login: request {}", path.split('?').next().unwrap_or("")));
+            if !path.starts_with("/callback") {
+                let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+                continue;
+            }
+            let q = path.split_once('?').map(|x| x.1).unwrap_or("");
+            let get = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}=")).map(String::from));
+            let ok = get("state").as_deref() == Some(state.as_str()) && get("code").is_some();
+            log(&format!("login: callback state_ok={} has_code={} error={:?}", get("state").as_deref() == Some(state.as_str()), get("code").is_some(), get("error")));
+            let html = if ok { "Giriş tamam. Bu sekmeyi kapatıp Müzik'e dönebilirsiniz." } else { "Giriş başarısız. Müzik'ten tekrar deneyin." };
+            let body = format!("<!doctype html><meta charset=utf-8><body style=\"font-family:Segoe UI;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0\"><h2>{html}</h2>");
+            let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            if let Some(e) = get("error") {
+                return Err(format!("Spotify girişi reddedildi: {e}"));
+            }
+            if ok {
+                break get("code").unwrap();
+            }
+        };
+        let resp = ureq::post("https://accounts.spotify.com/api/token")
+            .timeout(Duration::from_secs(15))
+            .send_form(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT), ("client_id", CLIENT_ID), ("code_verifier", &verifier)])
+            .map_err(|e| format!("token alınamadı: {e}"))?;
+        let v: Value = resp.into_json().map_err(|e| e.to_string())?;
+        self.token_from(&v, None).map(|_| ()).ok_or_else(|| "token yanıtı beklenmedik".into())
+    }
+
+    pub fn logout(&self) {
+        *self.tok.lock().unwrap() = None;
+        let _ = std::fs::remove_file(token_path());
+        *self.store.lock().unwrap() = Store::default();
+    }
+
+    // ------------------------------------------------------------ library
+
+    pub fn load_basics(self: &Arc<Self>) {
+        self.spawn(|api| {
+            if let Ok(me) = api.get("/me") {
+                let mut s = api.store.lock().unwrap();
+                s.user_name = me["display_name"].as_str().unwrap_or("").to_string();
+                s.user_id = me["id"].as_str().unwrap_or("").to_string();
+            }
+            api.load_playlists();
+        });
+        self.spawn(|api| api.load_liked());
+        self.spawn(|api| {
+            match api.get("/me/player/recently-played?limit=40") {
+                Ok(v) => {
+                    let mut seen = std::collections::HashSet::new();
+                    let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().filter_map(|i| track_of(&i["track"])).filter(|t| seen.insert(t.uri.clone())).collect()).unwrap_or_default();
+                    api.store.lock().unwrap().recent = rows;
+                }
+                Err(e) => api.set_err("recent", e),
+            }
+            match api.get("/me/top/artists?limit=12&time_range=medium_term") {
+                Ok(v) => {
+                    let c: Vec<Card> = v["items"].as_array().map(|a| a.iter().filter_map(|x| card_of(x, Kind::Artist, "")).collect()).unwrap_or_default();
+                    api.store.lock().unwrap().top_artists = c;
+                }
+                Err(e) => api.set_err("top", e),
+            }
+            match api.get("/me/albums?limit=50") {
+                Ok(v) => {
+                    let c: Vec<Card> = v["items"].as_array().map(|a| a.iter().filter_map(|x| card_of(&x["album"], Kind::Album, "")).collect()).unwrap_or_default();
+                    api.store.lock().unwrap().albums = c;
+                }
+                Err(e) => api.set_err("albums", e),
+            }
+            match api.get("/me/following?type=artist&limit=50") {
+                Ok(v) => {
+                    let c: Vec<Card> = v["artists"]["items"].as_array().map(|a| a.iter().filter_map(|x| card_of(x, Kind::Artist, "")).collect()).unwrap_or_default();
+                    api.store.lock().unwrap().artists = c;
+                }
+                Err(e) => api.set_err("artists", e),
+            }
+        });
+    }
+
+    fn load_playlists(&self) {
+        let me = self.store.lock().unwrap().user_id.clone();
+        let mut out = Vec::new();
+        let mut url = "/me/playlists?limit=50".to_string();
+        loop {
+            match self.get(&url) {
+                Ok(v) => {
+                    out.extend(v["items"].as_array().into_iter().flatten().filter_map(|x| card_of(x, Kind::Playlist, &me)));
+                    {
+                        let mut s = self.store.lock().unwrap();
+                        s.playlists = out.clone();
+                    }
+                    self.ctx.request_repaint();
+                    match v["next"].as_str() {
+                        Some(n) if out.len() < 1000 => url = n.to_string(),
+                        _ => break,
+                    }
+                }
+                Err(e) => {
+                    self.set_err("playlists", e);
+                    break;
+                }
+            }
+        }
+        self.store.lock().unwrap().playlists_loaded = true;
+    }
+
+    fn load_liked(&self) {
+        self.store.lock().unwrap().liked_loading = true;
+        let mut url = "/me/tracks?limit=50".to_string();
+        loop {
+            match self.get(&url) {
+                Ok(v) => {
+                    let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().filter_map(|i| track_of(&i["track"])).collect()).unwrap_or_default();
+                    {
+                        let mut s = self.store.lock().unwrap();
+                        s.liked_total = v["total"].as_u64().unwrap_or(0) as usize;
+                        s.liked.extend(rows);
+                    }
+                    self.ctx.request_repaint();
+                    match v["next"].as_str() {
+                        Some(n) if self.store.lock().unwrap().liked.len() < 10_000 => url = n.to_string(),
+                        _ => break,
+                    }
+                }
+                Err(e) => {
+                    self.set_err("liked", e);
+                    break;
+                }
+            }
+        }
+        self.store.lock().unwrap().liked_loading = false;
+    }
+
+    // ------------------------------------------------------------ pages
+
+    pub fn open(self: &Arc<Self>, kind: Kind, id: &str) {
+        let key = format!("{kind:?}:{id}");
+        {
+            let mut s = self.store.lock().unwrap();
+            if s.pages.contains_key(&key) {
+                return;
+            }
+            s.pages.insert(key.clone(), Page { kind, loading: true, ..Default::default() });
+        }
+        let id = id.to_string();
+        self.spawn(move |api| {
+            let page = match kind {
+                Kind::Playlist => api.playlist_page(&id),
+                Kind::Album => api.album_page(&id),
+                Kind::Artist => api.artist_page(&id),
+            };
+            let mut s = api.store.lock().unwrap();
+            match page {
+                Ok(p) => {
+                    s.pages.insert(key, p);
+                }
+                Err(e) => {
+                    s.pages.insert(key, Page { kind, note: e, ..Default::default() });
+                }
+            }
+        });
+    }
+
+    fn playlist_page(&self, id: &str) -> Result<Page, String> {
+        let me = self.store.lock().unwrap().user_id.clone();
+        let v = self.get(&format!("/playlists/{id}?fields=name,uri,images,owner(id,display_name),description,collaborative,followers(total)"))?;
+        let owned = v["owner"]["id"].as_str() == Some(me.as_str()) || v["collaborative"].as_bool() == Some(true);
+        let mut p = Page {
+            kind: Kind::Playlist,
+            title: v["name"].as_str().unwrap_or("").to_string(),
+            sub: v["owner"]["display_name"].as_str().unwrap_or("").to_string(),
+            image: best_image(&v["images"], 300),
+            uri: v["uri"].as_str().unwrap_or("").to_string(),
+            ..Default::default()
+        };
+        // Development Mode only returns items for playlists the user owns or collaborates on
+        let mut url = format!("/playlists/{id}/items?limit=100");
+        loop {
+            match self.get(&url) {
+                Ok(v) => {
+                    p.tracks.extend(v["items"].as_array().into_iter().flatten().filter_map(|i| track_of(if i["track"].is_object() { &i["track"] } else { &i["item"] })));
+                    match v["next"].as_str() {
+                        Some(n) if p.tracks.len() < 5000 => url = n.to_string(),
+                        _ => break,
+                    }
+                }
+                Err(e) => {
+                    if p.tracks.is_empty() {
+                        p.note = if owned { e } else { "Spotify, başkalarının oluşturduğu listelerin şarkılarını geliştirici uygulamalarına göstermiyor. Listeyi yine de çalabilirsiniz.".into() };
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(p)
+    }
+
+    fn album_page(&self, id: &str) -> Result<Page, String> {
+        let v = self.get(&format!("/albums/{id}"))?;
+        let image = best_image(&v["images"], 300);
+        let small = best_image(&v["images"], 64);
+        let artists: Vec<(String, String)> = v["artists"].as_array().map(|a| a.iter().map(|x| (x["name"].as_str().unwrap_or("").to_string(), x["id"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
+        let tracks = v["tracks"]["items"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| {
+                        let mut r = track_of(t)?;
+                        r.album = v["name"].as_str().unwrap_or("").to_string();
+                        r.album_id = id.to_string();
+                        r.image = small.clone();
+                        r.image_large = image.clone();
+                        Some(r)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(Page {
+            kind: Kind::Album,
+            title: v["name"].as_str().unwrap_or("").to_string(),
+            sub: format!("{} · {}", artists.iter().map(|a| a.0.as_str()).collect::<Vec<_>>().join(", "), v["release_date"].as_str().unwrap_or("").get(..4).unwrap_or("")),
+            image,
+            uri: v["uri"].as_str().unwrap_or("").to_string(),
+            tracks,
+            ..Default::default()
+        })
+    }
+
+    fn artist_page(&self, id: &str) -> Result<Page, String> {
+        let v = self.get(&format!("/artists/{id}"))?;
+        let mut p = Page {
+            kind: Kind::Artist,
+            title: v["name"].as_str().unwrap_or("").to_string(),
+            sub: v["followers"]["total"].as_u64().map(|f| format!("{f} takipçi")).unwrap_or_default(),
+            image: best_image(&v["images"], 300),
+            uri: v["uri"].as_str().unwrap_or("").to_string(),
+            ..Default::default()
+        };
+        match self.get(&format!("/artists/{id}/albums?include_groups=album,single,compilation&limit=50")) {
+            Ok(a) => p.cards = a["items"].as_array().map(|x| x.iter().filter_map(|al| card_of(al, Kind::Album, "")).collect()).unwrap_or_default(),
+            Err(e) => p.note = e,
+        }
+        Ok(p)
+    }
+
+    pub fn search(self: &Arc<Self>, q: String) {
+        if q.trim().is_empty() {
+            return;
+        }
+        self.store.lock().unwrap().search_loading = true;
+        self.spawn(move |api| {
+            let r = api.get(&format!("/search?q={}&type=track,artist,album,playlist&limit=10", enc(&q)));
+            let mut s = api.store.lock().unwrap();
+            s.search_loading = false;
+            match r {
+                Ok(v) => {
+                    let me = s.user_id.clone();
+                    let list = |k: &str, kind: Kind| -> Vec<Card> { v[k]["items"].as_array().map(|a| a.iter().filter(|x| !x.is_null()).filter_map(|x| card_of(x, kind, &me)).collect()).unwrap_or_default() };
+                    let res = SearchRes {
+                        tracks: v["tracks"]["items"].as_array().map(|a| a.iter().filter_map(track_of).collect()).unwrap_or_default(),
+                        artists: list("artists", Kind::Artist),
+                        albums: list("albums", Kind::Album),
+                        playlists: list("playlists", Kind::Playlist),
+                    };
+                    s.search = Some((q, res));
+                    s.errors.remove("search");
+                }
+                Err(e) => {
+                    s.errors.insert("search".into(), e);
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ playback (targets Soloist)
+
+    fn device(&self) -> Result<String, String> {
+        if let Some(d) = self.store.lock().unwrap().device_id.clone() {
+            return Ok(d);
+        }
+        let v = self.get("/me/player/devices")?;
+        let id = v["devices"]
+            .as_array()
+            .and_then(|a| a.iter().find(|d| d["name"].as_str() == Some(crate::soloist::DEVICE_NAME)))
+            .and_then(|d| d["id"].as_str())
+            .map(String::from)
+            .ok_or("“Burak PC” cihazı Spotify'da görünmüyor (Soloist çalışıyor mu?)")?;
+        self.store.lock().unwrap().device_id = Some(id.clone());
+        Ok(id)
+    }
+
+    fn toast(&self, msg: String) {
+        self.store.lock().unwrap().toast = msg;
+        self.ctx.request_repaint();
+    }
+
+    /// Play a context (playlist/album/artist/liked songs) on Soloist, optionally from a track.
+    pub fn play_context(self: &Arc<Self>, context_uri: String, offset_uri: Option<String>) {
+        self.spawn(move |api| {
+            let r = api.device().and_then(|dev| {
+                let mut body = json!({"context_uri": context_uri});
+                if let Some(o) = offset_uri {
+                    body["offset"] = json!({"uri": o});
+                }
+                api.call("PUT", &format!("/me/player/play?device_id={dev}"), Some(body)).map(|_| ())
+            });
+            if let Err(e) = r {
+                api.store.lock().unwrap().device_id = None;
+                api.toast(format!("Çalınamadı: {e}"));
+            }
+        });
+    }
+
+    /// Play loose tracks (search results, recent) as an ad-hoc list.
+    pub fn play_uris(self: &Arc<Self>, uris: Vec<String>, start: usize) {
+        self.spawn(move |api| {
+            let r = api.device().and_then(|dev| {
+                let body = json!({"uris": uris, "offset": {"position": start}});
+                api.call("PUT", &format!("/me/player/play?device_id={dev}"), Some(body)).map(|_| ())
+            });
+            if let Err(e) = r {
+                api.store.lock().unwrap().device_id = None;
+                api.toast(format!("Çalınamadı: {e}"));
+            }
+        });
+    }
+
+    /// Take playback over to Soloist and keep playing.
+    pub fn transfer_here(self: &Arc<Self>) {
+        self.spawn(|api| {
+            let r = api.device().and_then(|dev| api.call("PUT", "/me/player", Some(json!({"device_ids": [dev], "play": true}))).map(|_| ()));
+            if let Err(e) = r {
+                api.store.lock().unwrap().device_id = None;
+                api.toast(format!("Cihaz değiştirilemedi: {e}"));
+            }
+        });
+    }
+}

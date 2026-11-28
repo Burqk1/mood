@@ -1,0 +1,5 @@
+target/
+# Spotify Soloist binaries must not be redistributed: download from Spotify
+soloist/
+*.log
+*.png

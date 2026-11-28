@@ -1,0 +1,14 @@
+[package]
+name = "glass-demo"
+version = "0.1.0"
+edition = "2021"
+description = "Liquid Glass optics prototype (refraction, specular rim, chroma, merge) in Rust + egui/glow"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
