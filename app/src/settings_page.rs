@@ -59,6 +59,165 @@ fn trailing(ui: &egui::Ui, r: Rect, text: &str) {
     ui.painter().text(Pos2::new(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, format!("{text}  ›"), f_reg(13.5), dim());
 }
 
+fn trailing_plain(ui: &egui::Ui, r: Rect, text: &str, col: Color32) {
+    ui.painter().text(Pos2::new(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, text, f_reg(13.5), col);
+}
+
+/// A row that only shows information (no hover, no click).
+fn info_row(ui: &mut egui::Ui, label: &str, hint: &str) -> Rect {
+    let w = W.min(ui.available_width());
+    let h = if hint.is_empty() { 50.0 } else { 62.0 };
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    let g = wrapped(ui, label, f_semi(15.0), WHITE, w - 200.0, 1);
+    let ty = if hint.is_empty() { r.center().y - g.size().y / 2.0 } else { r.top() + 11.0 };
+    ui.painter().galley(Pos2::new(r.left() + 14.0, ty), g, WHITE);
+    if !hint.is_empty() {
+        let g = wrapped(ui, hint, f_reg(12.5), dim(), w - 28.0, 1);
+        ui.painter().galley(Pos2::new(r.left() + 14.0, r.top() + 34.0), g, WHITE);
+    }
+    ui.painter().line_segment([Pos2::new(r.left() + 14.0, r.bottom()), Pos2::new(r.right() - 14.0, r.bottom())], egui::Stroke::new(1.0, Color32::from_white_alpha(14)));
+    r
+}
+
+/// Clipboard text (Win32) for the "Yapıştır" button.
+fn clipboard_text() -> Option<String> {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return None;
+        }
+        let h = GetClipboardData(13); // CF_UNICODETEXT
+        let mut out = None;
+        if !h.is_null() {
+            let p = GlobalLock(h as _) as *const u16;
+            if !p.is_null() {
+                let mut n = 0usize;
+                while n < 512 && *p.add(n) != 0 {
+                    n += 1;
+                }
+                out = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
+                GlobalUnlock(h as _);
+            }
+        }
+        CloseClipboard();
+        out
+    }
+}
+
+type TestSlot = std::sync::Arc<std::sync::Mutex<Option<Option<Result<(), String>>>>>;
+
+/// UI state of the YouTube key row, kept in egui's temp memory (never saved).
+#[derive(Clone, Default)]
+struct YtKeyUi {
+    draft: String,
+    editing: bool,
+    /// None = not tested; Some(None) = running; Some(Some(result)) = done
+    test: TestSlot,
+    msg: String,
+}
+
+impl App {
+    fn sources_section(&mut self, ui: &mut egui::Ui, st: &soloist::State, accent: Color32) {
+        section(ui, "KAYNAKLAR");
+        // Spotify: status only
+        let r = info_row(ui, "Spotify", if st.connected { "Soloist ile çalar" } else { "Soloist'e bağlanılamıyor" });
+        let (txt, col) = if st.logged_in { ("Bağlı", accent) } else { ("Bağlı değil", dim()) };
+        let tw = wrapped(ui, txt, f_reg(13.5), col, 200.0, 1).size().x;
+        ui.painter().circle_filled(Pos2::new(r.right() - 28.0 - tw, r.center().y), 3.5, col);
+        trailing_plain(ui, r, txt, col);
+
+        // YouTube on/off
+        let (r, resp) = row(ui, "yt-on", "YouTube", "Arama YouTube Data API ile yapılır, şarkılar resmi YouTube oynatıcısında çalar");
+        switch(ui, r, self.settings.youtube_enabled, accent, "yt-on");
+        if resp.clicked() {
+            self.settings.youtube_enabled = !self.settings.youtube_enabled;
+            self.settings.save();
+        }
+        if !self.settings.youtube_enabled {
+            return;
+        }
+
+        let id = egui::Id::new("yt-key-ui");
+        let mut k: YtKeyUi = ui.data_mut(|d| d.get_temp::<YtKeyUi>(id)).unwrap_or_default();
+        let has_key = !self.settings.youtube_key.is_empty();
+        let editing = k.editing || !has_key;
+        let test = k.test.lock().unwrap().clone();
+        let hint = match &test {
+            Some(None) => "Deneniyor…".to_string(),
+            Some(Some(Ok(()))) => "Anahtar çalışıyor".to_string(),
+            Some(Some(Err(e))) => e.clone(),
+            None if !k.msg.is_empty() => k.msg.clone(),
+            None if has_key && !editing => {
+                let used = crate::youtube::quota_used();
+                format!("Bugün {used} / {} birim kullanıldı · yaklaşık {} arama kaldı", crate::youtube::DAILY_QUOTA, crate::youtube::searches_left())
+            }
+            None => "Google Cloud Console'da YouTube Data API v3 için bir anahtar oluştur".to_string(),
+        };
+        let r = info_row(ui, "YouTube API anahtarı", &hint);
+        if matches!(test, Some(Some(Ok(())))) {
+            let hw = wrapped(ui, &hint, f_reg(12.5), dim(), 400.0, 1).size().x;
+            ui.painter().text(Pos2::new(r.left() + 14.0 + hw + 10.0, r.top() + 41.0), Align2::LEFT_CENTER, crate::menus::I_CHECK, f_icon(11.0), accent);
+        }
+        let by = r.top() + 6.0;
+        if !editing {
+            // saved: the key itself is never shown again
+            let b3 = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 84.0, by), Vec2::new(84.0, 32.0));
+            let b2 = Rect::from_min_size(Pos2::new(b3.left() - 8.0 - 110.0, by), Vec2::new(110.0, 32.0));
+            let b1 = Rect::from_min_size(Pos2::new(b2.left() - 8.0 - 88.0, by), Vec2::new(88.0, 32.0));
+            ui.painter().text(Pos2::new(b1.left() - 12.0, b1.center().y), Align2::RIGHT_CENTER, "••••••••", f_mono(13.0), dim());
+            if pill_btn(ui, "yt-test", b1, crate::menus::I_REFRESH, "Dene", None) && !matches!(test, Some(None)) {
+                let slot = k.test.clone();
+                *slot.lock().unwrap() = Some(None);
+                let key = self.settings.youtube_key.clone();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let res = crate::youtube::test_key(&key);
+                    *slot.lock().unwrap() = Some(Some(res));
+                    ctx.request_repaint();
+                });
+            }
+            if pill_btn(ui, "yt-edit", b2, crate::menus::I_EDIT, "Değiştir", None) {
+                k = YtKeyUi { editing: true, ..Default::default() };
+            }
+            if pill_btn(ui, "yt-del", b3, crate::menus::I_DELETE, "Sil", None) {
+                self.settings.youtube_key.clear();
+                self.settings.save();
+                k = YtKeyUi { msg: "Anahtar silindi".into(), ..Default::default() };
+            }
+        } else {
+            let b2 = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 96.0, by), Vec2::new(96.0, 32.0));
+            let b1 = Rect::from_min_size(Pos2::new(b2.left() - 8.0 - 110.0, by), Vec2::new(110.0, 32.0));
+            let field = Rect::from_min_max(Pos2::new(b1.left() - 8.0 - 230.0, by), Pos2::new(b1.left() - 8.0, by + 32.0));
+            ui.painter().rect_filled(field, 16.0, Color32::from_white_alpha(24));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(14.0, 7.0))));
+            child.add(egui::TextEdit::singleline(&mut k.draft).hint_text("AIza…").password(true).font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+            if pill_btn(ui, "yt-paste", b1, "\u{E77F}", "Yapıştır", None) {
+                match clipboard_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+                    Some(t) => {
+                        k.draft = t;
+                        k.msg.clear();
+                    }
+                    None => k.msg = "Panoda metin yok".into(),
+                }
+            }
+            if pill_btn(ui, "yt-save", b2, crate::menus::I_CHECK, "Kaydet", Some(accent)) {
+                let d = k.draft.trim().to_string();
+                if d.is_empty() {
+                    k.msg = "Önce anahtarı yapıştır".into();
+                } else {
+                    let odd = !crate::youtube::looks_like_key(&d);
+                    self.settings.youtube_key = d;
+                    self.settings.save();
+                    let msg = if odd { "Kaydedildi ama Google anahtarına benzemiyor, “Dene” ile kontrol et" } else { "Kaydedildi, “Dene” ile kontrol edebilirsin" };
+                    k = YtKeyUi { msg: msg.into(), ..Default::default() };
+                }
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(id, k));
+    }
+}
+
 impl App {
     pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui, st: &soloist::State) {
         if !self.out_loaded {
@@ -69,6 +228,9 @@ impl App {
         let mut acts: Vec<PA> = Vec::new();
         egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
             ui.label(egui::RichText::new("Ayarlar").font(f_serif(42.0)).color(WHITE));
+
+            // ---------------------------------------------------------- sources
+            self.sources_section(ui, st, accent);
 
             // ---------------------------------------------------------- look
             section(ui, "GÖRÜNÜM");
