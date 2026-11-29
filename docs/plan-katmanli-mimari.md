@@ -1,6 +1,8 @@
 # Mood: Çok katmanlı müzik sistemi planı
 
 > Durum: taslak, 29 Kasım 2026. Her aşama bitince bu belge güncellenir.
+>
+> **Öncelik (kullanıcı kararı):** asıl hedef Spotify ve YouTube'u tek uygulamada birlikte kullanmak. Kullanıcının yerel müzik dosyası yok. Sıra: 0 → 1 → 3 (YouTube) → 5 (birleşik deneyim) → 6. Aşama 2 (yerel dosyalar) ve 4 (ev sunucuları) isteğe bağlı olarak sonraya kaldı.
 
 ## 1. Amaç
 
@@ -208,7 +210,7 @@ Kullanım yerleri: akıllı yedek, tek aramada tekrarları birleştirme, "bu şa
 | 5. Birleşik deneyim | 3–4 gün | Tek arama, birleşik karışımlar |
 | 6. Dağıtım | 1–2 gün | Spotify'sız da kurulabilen Mood |
 
-Önerilen sıra 0 → 1 → 2 → 3 → 5 → 4 → 6. En büyük kazanç (kayıpsız ve gerçek geçiş) 2. aşamada gelir.
+**Güncel sıra:** 0 → 1 → 3 → 5 → 6; 2 ve 4 isteğe bağlı, sonra. (İlk taslakta 0 → 1 → 2 → 3 → 5 → 4 → 6 idi; kullanıcının yerel dosyası olmadığı ve önceliği Spotify ile YouTube'u birleştirmek olduğu için değişti.)
 
 ## 6. Riskler ve önlemler
 
