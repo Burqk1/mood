@@ -1,4 +1,4 @@
-﻿//! MÃ¼zik: a Liquid Glass Spotify client face. Audio: Spotify Soloist (official,
+//! Müzik: a Liquid Glass Spotify client face. Audio: Spotify Soloist (official,
 //! headless) over its local WebSocket API. Library/search/play-context: the
 //! user's own Web API app. UI: egui + one GL shader for the glass.
 
@@ -173,6 +173,7 @@ pub struct App {
     mini: bool,
     ctx: egui::Context,
     titlebar_done: bool,
+    titlebar_tries: u32,
     soloist_days: Arc<Mutex<Option<i64>>>,
 }
 
@@ -207,6 +208,7 @@ impl App {
             mini: false,
             ctx: cc.egui_ctx.clone(),
             titlebar_done: false,
+            titlebar_tries: 0,
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -426,7 +428,7 @@ impl App {
         } else {
             ui.painter().rect_filled(art, 10.0, Color32::from_white_alpha(14));
             ui.painter().text(art.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(22.0), faint());
-            let msg = if !st.connected { "Soloist'e baÄŸlanÄ±lÄ±yorâ€¦" } else { "Ã‡alan bir ÅŸey yok" };
+            let msg = if !st.connected { "Soloist'e bağlanılıyor…" } else { "Çalan bir şey yok" };
             ui.painter().text(Pos2::new(art.right() + 14.0, art.center().y), Align2::LEFT_CENTER, msg, f_reg(14.0), dim());
         }
         // transport + seek (centre)
@@ -456,9 +458,9 @@ impl App {
         let p = ui.painter().clone();
         p.circle_filled(Pos2::new(side.left() + 30.0, side.top() + 34.0), 11.0, accent);
         p.text(Pos2::new(side.left() + 30.0, side.top() + 34.0), Align2::CENTER_CENTER, I_MUSIC, f_icon(11.0), Color32::from_rgb(16, 14, 22));
-        p.text(Pos2::new(side.left() + 50.0, side.top() + 34.0), Align2::LEFT_CENTER, "MÃ¼zik", f_bold(20.0), WHITE);
+        p.text(Pos2::new(side.left() + 50.0, side.top() + 34.0), Align2::LEFT_CENTER, "Müzik", f_bold(20.0), WHITE);
 
-        let items: [(&str, &str, View); 3] = [(I_HOME, "Ana Sayfa", View::Home), (I_SEARCH, "Ara", View::Search), (I_LIBRARY, "KÃ¼tÃ¼phane", View::Library(self.lib_tab))];
+        let items: [(&str, &str, View); 3] = [(I_HOME, "Ana Sayfa", View::Home), (I_SEARCH, "Ara", View::Search), (I_LIBRARY, "Kütüphane", View::Library(self.lib_tab))];
         let mut y = side.top() + 68.0;
         for (i, (g, label, v)) in items.into_iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(side.left() + 10.0, y), Vec2::new(side.width() - 20.0, 40.0));
@@ -477,7 +479,7 @@ impl App {
         y += 10.0;
         p.line_segment([Pos2::new(side.left() + 20.0, y), Pos2::new(side.right() - 20.0, y)], egui::Stroke::new(1.0, Color32::from_white_alpha(28)));
         y += 14.0;
-        p.text(Pos2::new(side.left() + 22.0, y + 8.0), Align2::LEFT_CENTER, "Ã‡ALMA LÄ°STELERÄ°", f_semi(11.5), faint());
+        p.text(Pos2::new(side.left() + 22.0, y + 8.0), Align2::LEFT_CENTER, "ÇALMA LİSTELERİ", f_semi(11.5), faint());
         y += 24.0;
 
         let api = self.api.clone();
@@ -486,7 +488,7 @@ impl App {
             let r = Rect::from_min_size(Pos2::new(side.left() + 16.0, y + 6.0), Vec2::new(side.width() - 32.0, 40.0));
             let resp = ui.interact(r, ui.make_persistent_id("login-side"), Sense::click());
             p.rect_filled(r, 20.0, if resp.hovered() { WHITE } else { Color32::from_white_alpha(230) });
-            p.text(r.center(), Align2::CENTER_CENTER, if store.logging_in { "TarayÄ±cÄ±da giriÅŸ bekleniyorâ€¦" } else { "Spotify ile baÄŸlan" }, f_semi(14.0), Color32::from_rgb(16, 14, 22));
+            p.text(r.center(), Align2::CENTER_CENTER, if store.logging_in { "Tarayıcıda giriş bekleniyor…" } else { "Spotify ile bağlan" }, f_semi(14.0), Color32::from_rgb(16, 14, 22));
             if resp.clicked() {
                 self.acts.push(Act::Login);
             }
@@ -504,9 +506,9 @@ impl App {
             let resp = ui.interact(r, ui.make_persistent_id("soloist-exp"), Sense::click());
             p.rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(200, 120, 40, if resp.hovered() { 120 } else { 80 }));
             p.text(Pos2::new(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, I_WARN, f_icon(15.0), WHITE);
-            let msg = if d > 0 { format!("Soloist {d} gÃ¼n sonra sona eriyor") } else { "Soloist sÃ¼resi doldu".to_string() };
+            let msg = if d > 0 { format!("Soloist {d} gün sonra sona eriyor") } else { "Soloist süresi doldu".to_string() };
             p.text(Pos2::new(r.left() + 38.0, r.top() + 16.0), Align2::LEFT_CENTER, msg, f_semi(13.0), WHITE);
-            p.text(Pos2::new(r.left() + 38.0, r.top() + 34.0), Align2::LEFT_CENTER, "Yeni sÃ¼rÃ¼mÃ¼ indir â†’", f_reg(12.0), WHITE);
+            p.text(Pos2::new(r.left() + 38.0, r.top() + 34.0), Align2::LEFT_CENTER, "Yeni sürümü indir →", f_reg(12.0), WHITE);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 webapi::open_browser(extras::SOLOIST_DOWNLOADS);
             }
@@ -528,8 +530,8 @@ impl App {
             let a = Rect::from_min_size(r.min + Vec2::new(8.0, 7.0), Vec2::splat(40.0));
             ui.painter().rect_filled(a, 8.0, Color32::from_rgb(92, 72, 220));
             ui.painter().text(a.center(), Align2::CENTER_CENTER, I_HEART, f_icon(16.0), WHITE);
-            ui.painter().text(Pos2::new(a.right() + 12.0, r.top() + 18.0), Align2::LEFT_CENTER, "BeÄŸenilen ÅarkÄ±lar", f_semi(14.0), WHITE);
-            ui.painter().text(Pos2::new(a.right() + 12.0, r.top() + 37.0), Align2::LEFT_CENTER, format!("Ã‡alma listesi Â· {liked_n} ÅŸarkÄ±"), f_reg(12.0), faint());
+            ui.painter().text(Pos2::new(a.right() + 12.0, r.top() + 18.0), Align2::LEFT_CENTER, "Beğenilen Şarkılar", f_semi(14.0), WHITE);
+            ui.painter().text(Pos2::new(a.right() + 12.0, r.top() + 37.0), Align2::LEFT_CENTER, format!("Çalma listesi · {liked_n} şarkı"), f_reg(12.0), faint());
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.acts.push(Act::Go(View::Liked));
             }
@@ -567,15 +569,15 @@ impl App {
             self.set_mini(true);
         }
         let (dot, status) = if !st.connected {
-            (Color32::from_rgb(255, 170, 60), if st.note.is_empty() { "Soloist'e baÄŸlanÄ±lÄ±yorâ€¦".to_string() } else { st.note.clone() })
+            (Color32::from_rgb(255, 170, 60), if st.note.is_empty() { "Soloist'e bağlanılıyor…".to_string() } else { st.note.clone() })
         } else {
             let s = match st.status.as_str() {
-                "playing" => "Ã‡alÄ±yor",
-                "paused" => "DuraklatÄ±ldÄ±",
-                "buffering" => "YÃ¼kleniyorâ€¦",
-                _ => "HazÄ±r",
+                "playing" => "Çalıyor",
+                "paused" => "Duraklatıldı",
+                "buffering" => "Yükleniyor…",
+                _ => "Hazır",
             };
-            (if st.is_active { Color32::from_rgb(80, 220, 120) } else { dim() }, format!("{} Â· {}", soloist::DEVICE_NAME, s))
+            (if st.is_active { Color32::from_rgb(80, 220, 120) } else { dim() }, format!("{} · {}", soloist::DEVICE_NAME, s))
         };
         let sp = Pos2::new(rect.left() + 70.0, rect.top() + 36.0);
         ui.painter().circle_filled(sp + Vec2::new(4.0, 0.0), 4.0, dot);
@@ -605,7 +607,7 @@ impl App {
             let g = wrapped(ui, &t.album, f_reg(16.0), Color32::from_white_alpha(150), tw, 1);
             ui.painter().galley(Pos2::new(tx, y), g, WHITE);
         } else {
-            let g = wrapped(ui, "HenÃ¼z bir ÅŸey Ã§almÄ±yor", f_bold(34.0), WHITE, tw, 2);
+            let g = wrapped(ui, "Henüz bir şey çalmıyor", f_bold(34.0), WHITE, tw, 2);
             ui.painter().galley(Pos2::new(tx, y), g, WHITE);
         }
 
@@ -617,14 +619,14 @@ impl App {
 
         if let Some(q) = queue {
             let p = ui.painter();
-            p.text(Pos2::new(q.left() + 26.0, q.top() + 34.0), Align2::LEFT_CENTER, "SÄ±radakiler", f_bold(20.0), WHITE);
+            p.text(Pos2::new(q.left() + 26.0, q.top() + 34.0), Align2::LEFT_CENTER, "Sıradakiler", f_bold(20.0), WHITE);
             if !st.context.is_empty() {
-                let g = wrapped(ui, &format!("Ã‡alÄ±nan yer: {}", st.context), f_reg(13.0), dim(), q.width() - 52.0, 1);
+                let g = wrapped(ui, &format!("Çalınan yer: {}", st.context), f_reg(13.0), dim(), q.width() - 52.0, 1);
                 ui.painter().galley(Pos2::new(q.left() + 26.0, q.top() + 52.0), g, WHITE);
             }
             let mut yy = q.top() + 90.0;
             if st.upcoming.is_empty() {
-                ui.painter().text(Pos2::new(q.left() + 26.0, yy), Align2::LEFT_TOP, "SÄ±rada ÅŸarkÄ± yok", f_reg(14.0), dim());
+                ui.painter().text(Pos2::new(q.left() + 26.0, yy), Align2::LEFT_TOP, "Sırada şarkı yok", f_reg(14.0), dim());
             }
             for it in &st.upcoming {
                 if yy + 46.0 > q.bottom() - 16.0 {
@@ -646,10 +648,13 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        unsafe {
+            windows_sys::Win32::Graphics::Dwm::DwmFlush();
+        }
         self.images.poll(&ctx);
         let st = self.engine.state.lock().unwrap().clone();
 
-        // album art â†’ ambient background + accent
+        // album art → ambient background + accent
         let want = st.track.as_ref().map(|t| t.cover_large.clone()).unwrap_or_default();
         if !want.is_empty() && want != self.cover_url {
             self.cover_url = want.clone();
@@ -663,7 +668,9 @@ impl eframe::App for App {
             }
         }
 
-        if !self.titlebar_done {
+        // a few attempts only: the window may not exist on the first frames
+        if !self.titlebar_done && self.titlebar_tries < 120 {
+            self.titlebar_tries += 1;
             self.titlebar_done = extras::dark_titlebar();
         }
         // command palette: Ctrl+K toggles, Esc closes (even while typing in it)
@@ -798,12 +805,12 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("MÃ¼zik")
+            .with_title("Müzik")
             .with_inner_size([1380.0, 860.0])
             .with_min_inner_size([1040.0, 660.0])
             .with_icon(egui::IconData { rgba: extras::icon_rgba(), width: 64, height: 64 }),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native("MÃ¼zik", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Müzik", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
