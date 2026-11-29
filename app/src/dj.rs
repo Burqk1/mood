@@ -960,6 +960,7 @@ fn dlog(msg: &str) {
 
 fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
     let mut xin: Option<f32> = None; // seconds into the fade-in of a new track
+    let mut quick: Option<Instant> = None; // a skip was decided while still loud: fade first
     let mut last_dlog = Instant::now();
     let mut last_run: Option<bool> = None;
     let mut acc: Option<Acc> = None;
@@ -1055,6 +1056,7 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
             o = Outro::default();
             dlog(&format!("track {} transition={} prev_pos={:.0}/{:.0} we_skipped={}", &cur_uri[cur_uri.len().saturating_sub(8)..], transition, last_pos, cur_dur, we_skipped));
             xin = transition.then_some(0.0);
+            quick = None;
             intro = Intro::new(transition && prof.intro_hot >= 0.5);
             cont = if transition { prev_heard } else { None };
             intro_seek = (opts.smart && !s.repeat_one && s.dur >= 30_000.0 && prof.lead_ms >= LEAD_MIN_MS)
@@ -1360,9 +1362,18 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
                     skip_now = true;
                 }
                 if skip_now {
-                    engine.cmd("skip_next");
-                    skip_sent = true;
-                    skip_time = Some(t0);
+                    if opts.smart && factor > 0.25 {
+                        // never cut audibly: take the level down quickly first
+                        if quick.is_none() {
+                            dlog(&format!("skip requested at pos={:.0} factor={factor:.2} -> quick fade", s.pos));
+                            quick = Some(t0);
+                        }
+                    } else {
+                        dlog(&format!("skip pos={:.0} factor={factor:.2}", s.pos));
+                        engine.cmd("skip_next");
+                        skip_sent = true;
+                        skip_time = Some(t0);
+                    }
                 }
             } else if !s.playing {
                 o.dead = DeadAir::default();
@@ -1374,6 +1385,7 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
         if skip_sent && skip_time.map_or(false, |t| t.elapsed() > Duration::from_secs(4)) {
             o.mode = Mode::Idle;
             o.skip_at = None;
+            quick = None;
         }
 
         let mut out = match o.mode {
@@ -1399,6 +1411,16 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
                     skip_sent = true;
                     skip_time = Some(t0);
                 }
+            }
+        }
+        if let Some(q) = quick {
+            let k = (q.elapsed().as_secs_f32() / 1.2).min(1.0);
+            out = out.min(factor.max(0.05) * (1.0 - k).powi(2) + 0.02);
+            if k >= 1.0 && !skip_sent {
+                dlog(&format!("skip after quick fade pos={:.0}", s.pos));
+                engine.cmd("skip_next");
+                skip_sent = true;
+                skip_time = Some(t0);
             }
         }
         let mut env_in = 1.0f32;
