@@ -63,7 +63,7 @@ fn greeting() -> &'static str {
 
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(26.0);
-    ui.label(egui::RichText::new(text).font(f_bold(22.0)).color(WHITE));
+    ui.label(egui::RichText::new(text).font(f_serif(27.0)).color(WHITE));
     ui.add_space(10.0);
 }
 
@@ -139,7 +139,7 @@ impl App {
     fn welcome(&mut self, ui: &mut egui::Ui, body: Rect) {
         let c = body.center() - Vec2::new(0.0, 60.0);
         ui.painter().text(c - Vec2::new(0.0, 60.0), Align2::CENTER_CENTER, I_MUSIC, f_icon(54.0), rgb(self.accent));
-        ui.painter().text(c, Align2::CENTER_CENTER, "Spotify kütüphanene bağlan", f_bold(30.0), WHITE);
+        ui.painter().text(c, Align2::CENTER_CENTER, "Spotify kütüphanene bağlan", f_serif(36.0), WHITE);
         let g = wrapped(ui, "Beğendiğin şarkılar, çalma listelerin, albümlerin ve arama için Spotify hesabınla bir kez giriş yap. Giriş, tarayıcıda Spotify'ın kendi sayfasında olur.", f_reg(15.0), dim(), 460.0, 4);
         let gs = g.size();
         ui.painter().galley(Pos2::new(c.x - gs.x / 2.0, c.y + 30.0), g, WHITE);
@@ -160,10 +160,11 @@ impl App {
 
     fn liked_art(&self, ui: &egui::Ui, r: Rect, radius: f32) {
         let p = ui.painter();
-        p.rect_filled(r, radius, Color32::from_rgb(80, 60, 210));
+        p.rect_filled(r, radius, Color32::from_rgb(34, 33, 38));
         let top = Rect::from_min_max(r.min, Pos2::new(r.right(), r.center().y));
-        p.rect_filled(top, egui::CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 }, Color32::from_rgb(110, 84, 235));
-        p.text(r.center(), Align2::CENTER_CENTER, I_HEART, f_icon(r.width() * 0.32), WHITE);
+        p.rect_filled(top, egui::CornerRadius { nw: radius as u8, ne: radius as u8, sw: 0, se: 0 }, Color32::from_rgb(44, 43, 49));
+        p.rect_stroke(r, radius, egui::Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
+        p.text(r.center(), Align2::CENTER_CENTER, I_HEART, f_icon(r.width() * 0.3), rgb(self.accent).gamma_multiply(1.15));
     }
 
     /// One track row. Returns Play on double click / click on the number.
@@ -189,7 +190,7 @@ impl App {
         } else if playing {
             ui.painter().text(num.center(), Align2::CENTER_CENTER, I_VOLUME, f_icon(14.0), accent);
         } else {
-            ui.painter().text(num.center(), Align2::CENTER_CENTER, format!("{}", i + 1), f_reg(14.0), faint());
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, format!("{}", i + 1), f_mono(12.5), faint());
         }
         let art = Rect::from_min_size(Pos2::new(r.left() + 52.0, r.top() + 8.0), Vec2::splat(40.0));
         let url = t.image.clone();
@@ -203,7 +204,7 @@ impl App {
         ui.painter().galley(Pos2::new(x0, r.top() + 30.0), g, WHITE);
         let g = wrapped(ui, &t.album, f_reg(13.5), dim(), usable - tw - 12.0, 1);
         ui.painter().galley(Pos2::new(x0 + tw, r.center().y - 9.0), g, WHITE);
-        ui.painter().text(Pos2::new(r.right() - 18.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(t.duration_ms as f64), f_reg(13.5), dim());
+        ui.painter().text(Pos2::new(r.right() - 18.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(t.duration_ms as f64), f_mono(12.0), dim());
         if liked || hovered {
             let col = if liked { accent } else if heart.hovered() { WHITE } else { dim() };
             ui.painter().text(heart_r.center(), Align2::CENTER_CENTER, if liked { I_HEART } else { menus::I_HEART_OUT }, f_icon(14.0), col);
@@ -288,7 +289,8 @@ impl App {
             let text = if on { format!("{label} ▾") } else { label.to_string() };
             let rect = align.anchor_size(pos, Vec2::new(70.0, 26.0));
             let resp = ui.interact(rect, ui.make_persistent_id(("th", label)), Sense::click());
-            ui.painter().text(pos, align, text, f_semi(if key == 0 { 12.0 } else { 11.5 }), if on || resp.hovered() { WHITE } else { faint() });
+            let g = kicker(ui, &text, 10.5, if on || resp.hovered() { WHITE } else { faint() });
+            ui.painter().galley(align.anchor_size(pos, g.size()).min, g, WHITE);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.table_sort = if self.table_sort == key { 0 } else { key };
             }
@@ -376,18 +378,17 @@ impl App {
                 continue;
             }
             let resp = ui.interact(r, ui.make_persistent_id((salt, i)), Sense::click());
-            if resp.hovered() {
-                ui.painter().rect_filled(r.expand(8.0), 14.0, Color32::from_white_alpha(16));
-            }
             let round = c.kind == Kind::Artist;
-            let art = Rect::from_min_size(r.min, Vec2::splat(cw));
+            let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id((salt, i, "lift")), resp.hovered(), 0.18);
+            let art = Rect::from_min_size(r.min - Vec2::new(0.0, 4.0 * lift), Vec2::splat(cw));
             let radius = if round { cw / 2.0 } else { 12.0 };
             if c.id == "__liked" {
                 self.liked_art(ui, art, radius);
             } else {
                 let url = c.image.clone();
-                self.img(ui, &url, 300, art, radius);
+                self.img_lift(ui, &url, art, radius, 0.35 + 0.65 * lift);
             }
+            let art = Rect::from_min_size(r.min, Vec2::splat(cw));
             let g = wrapped(ui, &c.name, f_semi(15.0), WHITE, cw, 1);
             ui.painter().galley(Pos2::new(r.left() + if round { (cw - g.size().x) / 2.0 } else { 0.0 }, art.bottom() + 10.0), g, WHITE);
             let g = wrapped(ui, &c.sub, f_reg(13.0), dim(), cw, 1);
@@ -421,24 +422,30 @@ impl App {
         match image {
             Some(url) => {
                 let url = url.to_string();
-                self.img(ui, &url, 300, art, radius);
+                self.img_lift(ui, &url, art, radius, 1.0);
             }
-            None => self.liked_art(ui, art, radius),
+            None => {
+                tinted_shadow(ui.painter(), art, radius, rgb(self.accent), 0.8);
+                self.liked_art(ui, art, radius);
+            }
         }
-        let x = art.right() + 30.0;
+        let x = art.right() + 34.0;
         let tw = r.right() - x - 10.0;
-        let p = ui.painter();
-        p.text(Pos2::new(x, art.top() + 34.0), Align2::LEFT_CENTER, kind, f_semi(12.5), dim());
-        let g = wrapped(ui, title, f_bold(if title.chars().count() > 24 { 38.0 } else { 52.0 }), WHITE, tw, 2);
+        let g = kicker(ui, kind, 11.0, dim());
+        ui.painter().galley(Pos2::new(x, art.top() + 18.0), g, WHITE);
+        let g = wrapped(ui, title, f_serif(if title.chars().count() > 24 { 44.0 } else { 60.0 }), WHITE, tw, 2);
         let th = g.size().y;
-        ui.painter().galley(Pos2::new(x, art.top() + 50.0), g, WHITE);
+        ui.painter().galley(Pos2::new(x - 2.0, art.top() + 34.0), g, WHITE);
         let g = wrapped(ui, sub, f_reg(15.0), dim(), tw, 1);
-        ui.painter().galley(Pos2::new(x, art.top() + 58.0 + th), g, WHITE);
+        ui.painter().galley(Pos2::new(x, art.top() + 44.0 + th), g, WHITE);
         let accent = rgb(self.accent);
-        let pc = Pos2::new(x + 28.0, art.bottom() - 28.0);
-        let play = play_btn(ui, &format!("hdr-{title}"), pc, 28.0, accent, is_ctx_playing);
-        let shuffle = icon_btn(ui, &format!("hdr-sh-{title}"), pc + Vec2::new(62.0, 0.0), 20.0, I_SHUFFLE, 18.0, dim());
-        (play, shuffle, pc)
+        let cy = art.bottom() - 24.0;
+        let pr = Rect::from_min_size(Pos2::new(x, cy - 22.0), Vec2::new(124.0, 44.0));
+        let play = pill_btn(ui, &format!("hdr-{title}"), pr, if is_ctx_playing { I_PAUSE } else { I_PLAY }, if is_ctx_playing { "Duraklat" } else { "Çal" }, Some(accent.gamma_multiply(1.1)));
+        let sr = Rect::from_min_size(Pos2::new(pr.right() + 12.0, cy - 22.0), Vec2::new(134.0, 44.0));
+        let shuffle = pill_btn(ui, &format!("hdr-sh-{title}"), sr, I_SHUFFLE, "Karıştır", None);
+        // extras (save / ⋯) are placed at pc + 116
+        (play, shuffle, Pos2::new(sr.right() + 12.0 + 20.0 - 116.0, cy))
     }
 
     // ------------------------------------------------------------ pages
@@ -449,7 +456,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
             let name = store.user_name.split_whitespace().next().unwrap_or("").to_string();
             let hello = if name.is_empty() { greeting().to_string() } else { format!("{}, {name}", greeting()) };
-            ui.label(egui::RichText::new(hello).font(f_bold(34.0)).color(WHITE));
+            ui.label(egui::RichText::new(hello).font(f_serif(42.0)).color(WHITE));
             ui.add_space(18.0);
 
             // quick tiles: liked + first playlists
@@ -466,7 +473,8 @@ impl App {
             for (i, c) in tiles.iter().enumerate() {
                 let r = Rect::from_min_size(grid.min + Vec2::new((i % cols) as f32 * (tw + gap), (i / cols) as f32 * (64.0 + gap)), Vec2::new(tw, 64.0));
                 let resp = ui.interact(r, ui.make_persistent_id(("tile", i)), Sense::click());
-                ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if resp.hovered() { 34 } else { 20 }));
+                ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if resp.hovered() { 26 } else { 12 }));
+                ui.painter().rect_stroke(r, 10.0, egui::Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 40 } else { 18 })), egui::StrokeKind::Inside);
                 let art = Rect::from_min_size(r.min, Vec2::splat(64.0));
                 if c.id == "__liked" {
                     self.liked_art(ui, art, 10.0);
@@ -534,7 +542,7 @@ impl App {
     fn library(&mut self, ui: &mut egui::Ui, tab: u8) {
         let api = self.api.clone();
         let store = api.store.lock().unwrap();
-        ui.label(egui::RichText::new("Kütüphane").font(f_bold(34.0)).color(WHITE));
+        ui.label(egui::RichText::new("Kütüphane").font(f_serif(42.0)).color(WHITE));
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             for (i, t) in ["Çalma listeleri", "Albümler", "Sanatçılar"].iter().enumerate() {

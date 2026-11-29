@@ -62,10 +62,13 @@ vec3 ambient(vec2 p) {
     vec2 drift = vec2(sin(u_time * 0.07), cos(u_time * 0.05)) * 0.03;
     vec2 cuv = (p - u_res * 0.5) / s + 0.5 + drift;
     vec3 c = textureLod(u_cover, cuv, 7.5).rgb;
-    c = sat(c, 1.45) * 0.62;
+    c = sat(c, 1.05) * 0.40;
+    // clamp: the cover tints the room, it never lights it
+    float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c *= min(1.0, 0.115 / max(lum, 1e-3));
     vec2 v = p / u_res - 0.5;
-    c *= 1.0 - 0.55 * dot(v, v);          // vignette
-    return c;
+    c *= 1.0 - 0.75 * dot(v, v);          // vignette
+    return c + vec3(0.018, 0.018, 0.02);
 }
 
 vec3 content(vec2 p, float lod) {
@@ -76,7 +79,9 @@ vec3 content(vec2 p, float lod) {
         float d = sd_box(p - ctr, h, u_art_r);
         // soft shadow under the artwork
         float sh = exp(-max(d - 10.0 * u_scale, 0.0) / (34.0 * u_scale));
+        float bloom = exp(-max(d, 0.0) / (90.0 * u_scale));
         c *= 1.0 - 0.45 * sh * step(0.0, d);
+        c += u_accent * 0.10 * bloom * step(0.0, d);   // album-tinted glow
         if (d < 1.0) {
             vec2 uv = (p - u_art.xy) / u_art.zw;
             vec3 a = textureLod(u_cover, uv, lod).rgb;
@@ -92,6 +97,9 @@ void main() {
     float d = scene(p);
 
     vec3 outside = content(p, 0.0);
+    // fine grain against banding in the dark gradients
+    float grain = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    outside += grain * 0.012;
     // glass casts a soft shadow onto the content
     float ds = scene(p - vec2(0.0, 10.0 * u_scale));
     outside *= 1.0 - 0.38 * exp(-max(ds, 0.0) / (24.0 * u_scale)) * step(0.0, d);

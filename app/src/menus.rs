@@ -192,7 +192,8 @@ impl App {
             let mut y = panel.top() + 8.0;
             for (i, it) in items.iter().enumerate() {
                 if it.act.is_none() {
-                    ui.painter().text(Pos2::new(panel.left() + 18.0, y + 17.0), Align2::LEFT_CENTER, &it.label, f_semi(11.0), faint());
+                    let g = kicker(ui, &it.label, 10.0, faint());
+                    ui.painter().galley(Pos2::new(panel.left() + 18.0, y + 17.0 - g.size().y / 2.0), g, WHITE);
                     y += 30.0;
                     continue;
                 }
@@ -314,7 +315,7 @@ impl App {
                 Dialog::Delete(..) => ("Liste silinsin mi?", "Sil", true),
                 Dialog::Discord(..) => ("Discord'da “Dinliyor” göster", "Kaydet", false),
             };
-            ui.painter().text(panel.min + Vec2::new(26.0, 34.0), Align2::LEFT_CENTER, title, f_bold(20.0), WHITE);
+            ui.painter().text(panel.min + Vec2::new(26.0, 34.0), Align2::LEFT_CENTER, title, f_serif(24.0), WHITE);
             let field = Rect::from_min_size(panel.min + Vec2::new(26.0, 64.0), Vec2::new(panel.width() - 52.0, 44.0));
             match &mut d {
                 Dialog::Discord(text, focused) => {
@@ -403,8 +404,8 @@ impl App {
         let accent = rgb(self.accent);
         let w = ui.available_width();
         egui::ScrollArea::vertical().id_salt("jam").auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(egui::RichText::new("JAM").font(f_semi(12.5)).color(dim()));
-            ui.label(egui::RichText::new("Arkadaşlarınla birlikte dinle").font(f_bold(40.0)).color(WHITE));
+            ui.label(egui::RichText::new("JAM").font(f_mono(11.5)).color(dim()));
+            ui.label(egui::RichText::new("Arkadaşlarınla birlikte dinle").font(f_serif(46.0)).color(WHITE));
             ui.add_space(6.0);
             let g = wrapped(ui, "Spotify, Jam'i yalnızca kendi uygulamalarından başlatmaya izin veriyor. Jam'i telefonundan başlatıp çıkışı bu bilgisayara verince ses burada çalar; ortak sıra burada görünür ve buradan eklediğin şarkılar herkesin sırasına girer.", f_reg(15.0), dim(), (w - 20.0).min(760.0), 4);
             let (r, _) = ui.allocate_exact_size(g.size() + Vec2::new(0.0, 16.0), Sense::hover());
@@ -467,7 +468,7 @@ impl App {
 
             // shared queue
             ui.add_space(26.0);
-            ui.label(egui::RichText::new("Ortak sıra").font(f_bold(22.0)).color(WHITE));
+            ui.label(egui::RichText::new("Ortak sıra").font(f_serif(27.0)).color(WHITE));
             if !st.context.is_empty() {
                 ui.label(egui::RichText::new(format!("Çalınan yer: {}", st.context)).font(f_reg(13.0)).color(dim()));
             }
