@@ -38,6 +38,7 @@ mod webapi;
 mod youtube;
 mod yt_ui;
 mod history;
+mod local_lists;
 mod ytplayer;
 
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Sense, Vec2};
