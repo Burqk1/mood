@@ -147,7 +147,11 @@ impl App {
         match p {
             Pop::Devices(_) => {
                 v.push(head("ÇALMA CİHAZI"));
-                v.push(Item { on: st.is_active, ..item(I_DEVICES, format!("Bu bilgisayar · {}", soloist::device_name()), PA::TransferHere) });
+                if st.connected && !st.logged_in {
+                    v.push(item(I_REFRESH, format!("Bu bilgisayar · bağlı değil · yeniden bağlan"), PA::TransferHere));
+                } else {
+                    v.push(Item { on: st.is_active, ..item(I_DEVICES, format!("Bu bilgisayar · {}", soloist::device_name()), PA::TransferHere) });
+                }
                 let devs = self.api.store.lock().unwrap().devices.clone();
                 for (id, name, kind, active) in devs {
                     if name == soloist::device_name() {
@@ -306,7 +310,16 @@ impl App {
 
     pub(crate) fn run_pa(&mut self, a: PA, st: &soloist::State) {
         match a {
-            PA::TransferHere => self.api.transfer_here(),
+            PA::TransferHere => {
+                if st.logged_in {
+                    self.api.transfer_here();
+                } else {
+                    // Soloist lost its Spotify session: restart it, then move playback here
+                    soloist::restart();
+                    self.here_pending = Some(Instant::now());
+                    self.api.toast("Yeniden bağlanıyor…".into());
+                }
+            }
             PA::Transfer(id) => self.api.transfer_to(id),
             PA::Refresh => self.api.load_devices(),
             PA::Sleep(0) => {

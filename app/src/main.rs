@@ -368,6 +368,11 @@ pub struct App {
     /// scroll-area salt of the table under the next page header (collapse on scroll)
     hdr_salt: Option<String>,
     mini_anim: Option<extras::MiniAnim>,
+    /// "this computer" was picked while Soloist was logged out: transfer once it is back
+    here_pending: Option<Instant>,
+    /// Soloist connected but not logged in since…
+    sol_bad_since: Option<Instant>,
+    sol_auto_restarted: bool,
     /// window size to return to when leaving the mini player
     mini_restore: Option<Vec2>,
     /// distinct colours of the current cover (colour picker)
@@ -532,6 +537,9 @@ impl App {
             own_pls: Vec::new(),
             hdr_salt: None,
             mini_anim: None,
+            here_pending: None,
+            sol_bad_since: None,
+            sol_auto_restarted: false,
             mini_restore: None,
             cover_palette: Vec::new(),
             liked_order: std::fs::read_to_string(views::liked_order_path()).ok().and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default(),
@@ -1556,6 +1564,31 @@ impl eframe::App for App {
         }
 
         // keyboard (only when no text field has focus)
+        // Soloist recovery: a session lost at start-up (bad network) is not retried by
+        // Soloist itself; restart it once, and finish a pending "play here"
+        if st.connected && !st.logged_in {
+            let since = *self.sol_bad_since.get_or_insert_with(Instant::now);
+            if !self.sol_auto_restarted && since.elapsed() > Duration::from_secs(20) {
+                self.sol_auto_restarted = true;
+                self.sol_bad_since = None;
+                soloist::restart();
+            }
+            ctx.request_repaint_after(Duration::from_secs(2));
+        } else if st.logged_in {
+            self.sol_bad_since = None;
+            self.sol_auto_restarted = false;
+        }
+        if let Some(t) = self.here_pending {
+            if st.logged_in && t.elapsed() > Duration::from_secs(2) {
+                self.here_pending = None;
+                self.api.transfer_here();
+            } else if t.elapsed() > Duration::from_secs(30) {
+                self.here_pending = None;
+                self.api.toast("Soloist Spotify'a bağlanamadı: internet bağlantını kontrol et ya da telefondan bu bilgisayarı seç".into());
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
         self.tick_sleep(&st);
         if let Some(s) = self.stats.as_mut() {
             s.tick(&st);
