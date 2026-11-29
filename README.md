@@ -3,7 +3,7 @@
 <h1 align="center">Mood</h1>
 
 <p align="center">
-  Windows için hafif, cam görünümlü bir Spotify istemcisi.<br>
+  Windows için hafif, cam görünümlü bir Spotify + YouTube müzik istemcisi.<br>
   Rust ile yazıldı · resmi Spotify bileşenleriyle çalar · 9 MB kurulum
 </p>
 
@@ -20,7 +20,7 @@
 
 ## Neden?
 
-Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalışır ve boşta bile 1 GB'tan fazla bellek kullanır. **Mood** aynı hesabı, aynı kütüphaneyi ve aynı şarkıları; yerel olarak çizilen, Apple'ın Liquid Glass tasarım dilinden ilham alan bir arayüzle sunar.
+Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalışır ve boşta bile 1 GB'tan fazla bellek kullanır. **Mood** aynı hesabı, aynı kütüphaneyi ve aynı şarkıları; yerel olarak çizilen, Apple'ın Liquid Glass tasarım dilinden ilham alan bir arayüzle sunar. Spotify'da olmayan şarkılar için YouTube'u da aynı sıraya, aynı listelere ekler.
 
 | | **Mood** (çalarken) | Spotify masaüstü (boşta) |
 |---|---|---|
@@ -29,7 +29,7 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 | İşlemci (Görev Yöneticisi, toplam) | **%0,1–0,6** | ~%1 |
 | Kurulum boyutu | **9 MB** (+31 MB Soloist) | 444 MB |
 
-<sub>Aynı bilgisayarda (8 çekirdek) ölçüldü; Mood müzik çalarken, Spotify boşta beklerken. Açılışta ve Mood'u aktif kullanırken bellek geçici olarak yükselir (en fazla ~130 MB). Bunun çoğu ekran kartı sürücüsünün tek seferlik yüküdür; Mood'un kendi kodu ~8 MB. Mood odakta olmadığında kullanılmayan belleği birkaç saniye içinde Windows'a geri verir.</sub>
+<sub>Aynı bilgisayarda (8 çekirdek) ölçüldü; Mood müzik çalarken, Spotify boşta beklerken. Açılışta ve Mood'u aktif kullanırken bellek geçici olarak yükselir (en fazla ~130 MB). Bunun çoğu ekran kartı sürücüsünün tek seferlik yüküdür; Mood'un kendi kodu ~8 MB. Mood odakta olmadığında kullanılmayan belleği birkaç saniye içinde Windows'a geri verir. Bir YouTube videosu oynarken Windows'un video bileşeni (WebView2) ~360 MB daha kullanır; video kapanınca bu bellek geri verilir. "Mümkünse Spotify'dan çal" ayarı açıkken Spotify'da bulunan şarkılarda video hiç açılmaz.</sub>
 
 ## Ekran görüntüleri
 
@@ -76,8 +76,20 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 - **Ses dengeleme:** şarkılar arasındaki ses farkı otomatik eşitlenir
 - **Tempo ve enerji öğrenme:** dinlediğin şarkılar ölçülür; karışımlar buna göre akıcı sıralanır
 - **Senin için karışımlar:** Senin karışımın, Sakin, Enerjik, Odak ve Keşfet; dinleme geçmişinden kurulur
-- **Sanatçı karışımı** (Spotify radyosunun yerine) ve **sonsuz çalma**
+- **Tür karışımları:** "Bu şarkıya benzer", "Arabesk karışımı" gibi; kendi Last.fm anahtarınla daha isabetli
+- **Sanatçı karışımı** (Spotify radyosunun yerine) ve **sonsuz çalma**: tek bir şarkı açtığında sıra benzer, yeni şarkılarla devam eder
+- **Akıllı listeler:** Son 30 günün favorileri, Beğenip hiç dinlemediklerin, Unuttukların, Tekrar tekrar; tek tıkla Spotify listesi olarak kaydedilebilir
+- **Yeni çıkanlar:** takip ettiğin ve en çok dinlediğin sanatçıların son 30 gündeki albüm ve teklileri, görmediklerinde "Yeni" işaretiyle
+- **Spotify'ın önerileri:** Haftalık Keşif veya Daily Mix'in paylaşım linkini yapıştır, ana sayfaya sabitlensin
 - Uyku zamanlayıcısı (15/30/45/60 dk veya şarkı bitince)
+
+### YouTube
+- Spotify'da olmayan şarkıları YouTube'dan bul ve çal: arama sonuçlarında Spotify şarkılarının altında, ya da bir YouTube linkini arama kutusuna yapıştırarak
+- Resmi YouTube oynatıcısıyla, Şimdi Çalıyor'da kapağın yerinde; ekranı küçültünce köşede küçük pencerede devam eder
+- **Mümkünse Spotify'dan çal:** video Spotify'da da varsa oradan çalar, istersen "Videoyu aç" ile videoya geçersin
+- Spotify ve YouTube şarkıları aynı sırada, karıştır/tekrarla ile birlikte çalışır; YouTube dinlemeleri son dinlenenlerde ve istatistiklerde görünür
+- **Mood listeleri ve beğenileri:** Spotify şarkılarıyla YouTube videolarını aynı listede tut
+- Kendi ücretsiz YouTube Data API anahtarınla çalışır (Ayarlar → Kaynaklar)
 
 ### Görünüm
 - GPU shader'ı ile çizilen **Liquid Glass**: cam çalma çubuğu, menüler, pencereler ve bildirimler
@@ -107,10 +119,14 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
    2. **API anahtarı:** [Spotify Developer](https://developer.spotify.com/dashboard) sitesinde Soloist bölümünden kendi anahtarını (`spak_…`) oluştur ve kopyala. Mood panodan kendisi alır.
    3. **Bu bilgisayarı seç:** telefonundaki Spotify'da cihazlar listesinden bilgisayarını seç (ör. “Ahmet PC”). Bir kez yeterli.
    4. **Spotify ile bağlan:** kütüphanen için tarayıcıda giriş yap.
+3. İsteğe bağlı, **Ayarlar → Kaynaklar**:
+   - **YouTube:** [Google Cloud Console](https://console.cloud.google.com/apis/library/youtube.googleapis.com)'da YouTube Data API v3'ü etkinleştir, bir API anahtarı oluştur (yalnızca bu API ile sınırlaman önerilir) ve kopyala; Mood panodan kendisi alır. Ücretsizdir; günlük kota yaklaşık 100 aramaya yeter, aramalar 7 gün önbellekte tutulur.
+   - **Last.fm:** tür karışımları için [Last.fm API](https://www.last.fm/api/account/create) anahtarını yapıştır.
 
 ### Gereksinimler
 - Windows 10/11 (64-bit), OpenGL 3.3 destekleyen bir ekran kartı
 - **Spotify Premium**
+- YouTube için **Microsoft Edge WebView2** (Windows 11'de ve güncel Windows 10'da hazır gelir; yoksa kurulum seni indirme sayfasına yönlendirir)
 - Uygulama Spotify'ın geliştirici modunda: giriş yapabilmek için depo sahibinin seni izinli kullanıcılara eklemesi gerekir. Alternatif olarak Kurulum sayfasından kendi Client ID'ni girebilirsin (kendi Spotify uygulamanda Redirect URI: `http://127.0.0.1:8898/callback`).
 
 ## Kısayollar
@@ -128,19 +144,20 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 ## Nasıl çalışıyor?
 
 ```
-┌────────────── Mood (Rust, egui + OpenGL) ──────────────┐
-│ arayüz · Liquid Glass shader · DJ motoru · istatistikler │
-└──────┬──────────────────────────────┬──────────────────┘
-       │ yerel WebSocket              │ HTTPS (OAuth PKCE)
-┌──────▼──────────┐          ┌────────▼─────────┐
-│ Spotify Soloist │          │ Spotify Web API  │
-│ (resmi, sesi    │          │ kütüphane, arama,│
-│  çalan bileşen) │          │ listeler         │
-└─────────────────┘          └──────────────────┘
+┌──────────────────── Mood (Rust, egui + OpenGL) ────────────────────┐
+│ arayüz · Liquid Glass shader · ortak sıra (router) · DJ · istatistik │
+└──────┬──────────────────┬───────────────────┬──────────────────────┘
+       │ yerel WebSocket  │ HTTPS (OAuth PKCE)│ WebView2 + HTTPS
+┌──────▼──────────┐ ┌─────▼────────────┐ ┌────▼──────────────────────┐
+│ Spotify Soloist │ │ Spotify Web API  │ │ YouTube IFrame oynatıcısı │
+│ (resmi, sesi    │ │ kütüphane, arama,│ │ + YouTube Data API        │
+│  çalan bileşen) │ │ listeler         │ │ (arama, video bilgisi)    │
+└─────────────────┘ └──────────────────┘ └───────────────────────────┘
 ```
 
 - **Ses** Spotify'ın resmi, başsız istemcisi **Soloist** ile çalar; kopya korumasına dokunulmaz, hiçbir şarkı kaydedilmez veya indirilmez.
 - **Kütüphane** senin Spotify hesabınla, Spotify Web API üzerinden gelir.
+- **YouTube** yalnızca resmi gömülü oynatıcıyla, görünür bir video olarak çalar; ses ayıklama, indirme veya reklam engelleme yok.
 - **Görselleştirici ve DJ motoru** yalnızca Windows'un ses çıkışını *ölçer* (seviye ve spektrum); sese müdahale etmez.
 
 ## Sınırlar
@@ -149,13 +166,14 @@ Bunlar Spotify'ın Soloist'e ve geliştirici moduna koyduğu sınırlar; uygulam
 
 - **Ses kalitesi 160 kbps** (Ogg Vorbis). Soloist'te kalite seçeneği yok.
 - **Gerçek çapraz geçiş** (iki şarkı üst üste) mümkün değil: bir hesapta aynı anda tek ses akışı çalabiliyor. Mood bunun yerine yumuşak kısma ve yükselerek açılma kullanır.
-- **Takipçi listesi, başka kullanıcıların profilleri, sanatçı takipçi sayısı, Spotify radyosu ve öneriler** geliştirici modundaki uygulamalara kapalı.
+- **Takipçi listesi, başka kullanıcıların profilleri, sanatçı takipçi sayısı, Spotify radyosu ve öneriler** geliştirici modundaki uygulamalara kapalı. Haftalık Keşif gibi Spotify'ın hazırladığı listelerin içi okunamıyor; Mood bunları linkle çalar ve çalarken gelen sırayı hatırlar.
+- **YouTube yalnızca görünür videoyla çalar:** YouTube'un kuralları gereği sadece ses, arka planda veya pencere tepsideyken çalma yok. Video en az 356×200 boyutunda görünür kalır.
 - Çevrimdışı indirme yok.
 
 ## Sık sorulanlar
 
 **Hesabım için güvenli mi?**
-Giriş, Spotify'ın kendi sayfasında yapılır (OAuth PKCE); şifren uygulamaya hiç girmez. Oturum bilgileri yalnızca senin bilgisayarında (`%APPDATA%\muzik`) tutulur. Spotify dışında veri yalnızca senin kullandığın özelliklerle gider: şarkı sözleri için çalan şarkının adı LRCLIB'e, açarsan Discord'a ve Last.fm'e. Reklam, telemetri veya istatistik toplama yok.
+Giriş, Spotify'ın kendi sayfasında yapılır (OAuth PKCE); şifren uygulamaya hiç girmez. Oturum bilgileri yalnızca senin bilgisayarında (`%APPDATA%\muzik`) tutulur. Spotify dışında veri yalnızca senin kullandığın özelliklerle gider: şarkı sözleri için çalan şarkının adı LRCLIB'e; açarsan Discord'a ve Last.fm'e; YouTube açıksa arama sözcüklerin YouTube'a (kendi API anahtarınla). API anahtarların yalnızca bilgisayarında saklanır. Reklam, telemetri veya istatistik toplama yok.
 
 **Spotify kapalıyken çalışır mı?**
 Evet. Spotify uygulamasının açık olmasına gerek yok; Soloist kendi başına çalar.
