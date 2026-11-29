@@ -32,6 +32,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::audio::Analyzer;
+use crate::dj_plan::{self, beat_skip, next_grid, plan_cut, plan_early, Analysis, Grid, Settings, Side, TransitionPlan};
+use crate::source::{SourceKind, Track};
 use crate::soloist::Engine;
 
 const FPS: f32 = 60.0;
@@ -64,7 +66,6 @@ const SLOPE_WIN_MS: f64 = 2000.0;
 const END_REL_DB: f32 = -30.0;
 /// our own fade goes down to this, dB-linear
 const FADE_FLOOR_DB: f32 = -30.0;
-const HARD_FADE_MS: f64 = 3000.0;
 /// fade-in for tracks known to start with a hard hit
 const FADE_IN_DB: f32 = -9.0;
 const FADE_IN_S: f32 = 0.5;
@@ -77,7 +78,6 @@ const CONT_LIMIT_DB: f32 = 4.0;
 /// early mix: outro 6 dB under body for > 8 s
 const LOW_REL_DB: f32 = -6.0;
 const LOW_HOLD_MS: f64 = 8000.0;
-const PHRASE_BARS: f64 = 8.0;
 /// skip -> audio latency
 const LAT_DEFAULT_MS: f64 = 250.0;
 const LAT_KEEP: usize = 9;
@@ -142,6 +142,11 @@ struct Inner {
     db: Mutex<HashMap<String, Rec>>,
     live: Mutex<Option<(String, Feat)>>,
     gain: Mutex<f32>,
+    /// the track the router will play next (None = unknown, treated as the
+    /// same kind as the current one, i.e. Spotify)
+    next: Mutex<Option<Side>>,
+    /// the track playing now, as the planner sees it (written on track change)
+    cur: Mutex<Option<Side>>,
 }
 
 #[derive(Clone)]
@@ -158,7 +163,15 @@ fn public(f: Feat) -> Feat {
 }
 
 fn amp(db: f32) -> f32 {
-    10f32.powf(db / 20.0)
+    dj_plan::amp(db)
+}
+
+fn analysis(f: Feat) -> Analysis {
+    Analysis { bpm: f.bpm, bpm_conf: f.bpm_conf, energy: f.energy, silence_tail_ms: f.silence_tail_ms }
+}
+
+fn settings(smart: bool) -> Settings {
+    Settings { crossfade_ms: XFADE_MS.load(std::sync::atomic::Ordering::Relaxed) as f64, smart }
 }
 
 impl Dj {
@@ -170,6 +183,8 @@ impl Dj {
             db: Mutex::new(load_db()),
             live: Mutex::new(None),
             gain: Mutex::new(0.0),
+            next: Mutex::new(None),
+            cur: Mutex::new(None),
         });
         let inn = inner.clone();
         let _ = std::thread::Builder::new().name("muzik-dj".into()).spawn(move || run(engine, analyzer, inn));
@@ -208,6 +223,25 @@ impl Dj {
 
     pub fn known_tracks(&self) -> usize {
         lock(&self.inner.db).len()
+    }
+
+    /// Tell the DJ which track comes next (for the router). None = unknown.
+    pub fn set_next(&self, next: Option<&Track>) {
+        let side = next.map(|t| {
+            let feat = if t.is(SourceKind::Spotify) { lock(&self.inner.db).get(&t.id.id).map(|r| analysis(r.f)) } else { None };
+            Side::of_track(t).with_feat(feat)
+        });
+        *lock(&self.inner.next) = side;
+    }
+
+    /// Set `next` as the next track and return the transition the DJ will use
+    /// from the current track into it. None when nothing is playing.
+    pub fn plan_next(&self, next: &Track) -> Option<TransitionPlan> {
+        self.set_next(Some(next));
+        let cur = (*lock(&self.inner.cur))?;
+        let nx = *lock(&self.inner.next);
+        let smart = lock(&self.inner.opts).smart;
+        Some(dj_plan::plan(&cur, nx.as_ref(), &settings(smart)))
     }
 }
 
@@ -466,79 +500,6 @@ impl DeadAir {
         }
         self.ms >= DEAD_HOLD_MS
     }
-}
-
-/// Beat/bar grid in the track's position domain.
-#[derive(Clone, Copy, Debug)]
-struct Grid {
-    beat: f64,
-    bar: f64,
-    /// a downbeat position (ms)
-    phase: f64,
-    /// first downbeat after the lead silence (phrase origin)
-    origin: f64,
-}
-
-/// First grid point >= pos.
-fn next_grid(pos: f64, phase: f64, period: f64) -> f64 {
-    if period <= 0.0 {
-        return pos;
-    }
-    phase + ((pos - phase) / period).ceil() * period
-}
-
-/// Last grid point <= pos.
-fn prev_grid(pos: f64, phase: f64, period: f64) -> f64 {
-    if period <= 0.0 {
-        return pos;
-    }
-    phase + ((pos - phase) / period).floor() * period
-}
-
-/// Length of our own fade: 2 bars when the tempo is known, else 3 s.
-fn fade_len(bpm: f32) -> f64 {
-    if bpm > 0.0 {
-        (8.0 * 60_000.0 / bpm as f64).clamp(1500.0, 6000.0)
-    } else {
-        HARD_FADE_MS
-    }
-}
-
-/// Regular hard-ending plan: (fade start, skip position). The fade ends where
-/// skip_next is sent; audio of the next track then lands on a downbeat.
-fn plan_cut(limit: f64, grid: Option<Grid>, bpm: f32, lat: f64) -> (f64, f64) {
-    let len = fade_len(bpm);
-    let end = match grid {
-        Some(g) => prev_grid(limit, g.phase, g.bar) - lat,
-        None => limit,
-    };
-    (end - len, end)
-}
-
-/// Early-mix plan for a long low-energy tail, cut at the next phrase boundary
-/// (or the next bar if no phrase boundary fits before `limit`).
-fn plan_early(pos: f64, limit: f64, grid: Option<Grid>, bpm: f32, lat: f64) -> Option<(f64, f64)> {
-    let len = fade_len(bpm);
-    match grid {
-        Some(g) => {
-            let from = pos + len + lat;
-            let mut cut = next_grid(from, g.origin, g.bar * PHRASE_BARS);
-            if cut > limit {
-                cut = next_grid(from, g.phase, g.bar);
-            }
-            (cut <= limit).then(|| (cut - lat - len, cut - lat))
-        }
-        None => (pos + len <= limit).then(|| (pos, pos + len)),
-    }
-}
-
-/// Position at which to send skip_next so the next track starts on a downbeat
-/// (or the next beat if the downbeat is far away).
-fn beat_skip(pos: f64, grid: Option<Grid>, lat: f64) -> f64 {
-    let Some(g) = grid else { return pos };
-    let t = next_grid(pos + lat, g.phase, g.bar);
-    let t = if t - pos > 2500.0 { next_grid(pos + lat, g.phase, g.beat) } else { t };
-    t - lat
 }
 
 fn median(v: &VecDeque<f64>) -> Option<f64> {
@@ -960,7 +921,11 @@ fn dlog(msg: &str) {
 
 fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
     let mut xin: Option<f32> = None; // seconds into the fade-in of a new track
-    let mut quick: Option<(Instant, f32)> = None; // a skip was decided while still loud: fade first
+    let mut quick: Option<(Instant, f32, TransitionPlan)> = None; // a skip was decided while still loud: fade first
+    // planner view of the playing track and of the one before it (for the rise)
+    let mut cur_side = Side::new(SourceKind::Spotify, 0.0);
+    let mut prev_side: Option<Side> = None;
+    let mut plan_logged = false;
     let mut last_dlog = Instant::now();
     let mut last_run: Option<bool> = None;
     let mut acc: Option<Acc> = None;
@@ -1038,6 +1003,8 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
             let we_skipped = skip_sent;
             let transition = opts.smart && !s.repeat_one && !s.uri.is_empty() && (prev_near_end || we_skipped);
             let prev_heard = last_body.map(|b| b + gain);
+            prev_side = Some(cur_side);
+            plan_logged = false;
             finalize(&inner, acc.take(), cur_dur);
             last_save = Instant::now();
             cur_uri = s.uri.clone();
@@ -1112,6 +1079,19 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
         }
         cur_dur = s.dur;
         last_pos = s.pos;
+        // ask the planner (pure arithmetic, cheap enough to redo every tick so
+        // slider changes apply at once)
+        let side = Side::new(SourceKind::Spotify, cur_dur).with_feat(known.map(analysis));
+        if side.duration_ms != cur_side.duration_ms || side.feat != cur_side.feat {
+            *lock(&inner.cur) = (!cur_uri.is_empty()).then_some(side);
+        }
+        cur_side = side;
+        let next_side = *lock(&inner.next);
+        let tp = dj_plan::plan(&cur_side, next_side.as_ref(), &settings(opts.smart));
+        if !plan_logged && cur_dur > 0.0 {
+            plan_logged = true;
+            dlog(&tp.describe());
+        }
         let age = track_start.elapsed().as_secs_f32();
         let user = lock(&inner.vol).user;
         let stable = last_sent.map_or(false, |v| (v as i32 - s.vol as i32).abs() <= 1);
@@ -1262,9 +1242,8 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
             let rel = o.st.map_or(0.0, |v| v - body);
             let floor_rel = (RAW_FLOOR - vol_db) - body;
             let in_win = s.pos >= cur_dur - OUTRO_WIN_MS;
-            let tail = known.map_or(0.0, |k| k.silence_tail_ms as f64);
-            let tail = if tail >= 1000.0 { tail } else { 0.0 };
-            let limit = cur_dur - tail;
+            let tail = cur_side.dead_tail_ms();
+            let limit = tp.end_ms;
 
             if s.playing && !skip_sent && play_age > 1.0 {
                 let mut skip_now = false;
@@ -1362,12 +1341,12 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
                     skip_now = true;
                 }
                 if skip_now {
-                    if opts.smart && (factor > 0.25 || quick.is_some()) {
+                    if tp.early_skip_fades(factor, quick.is_some()) {
                         // never cut audibly: take the level down first; the
                         // quick fade itself sends the skip when it is done
                         if quick.is_none() {
                             dlog(&format!("skip requested at pos={:.0} factor={factor:.2} -> quick fade", s.pos));
-                            quick = Some((t0, factor));
+                            quick = Some((t0, factor, tp));
                         }
                     } else {
                         dlog(&format!("skip pos={:.0} factor={factor:.2}", s.pos));
@@ -1396,28 +1375,23 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
             }
             _ => 1.0,
         };
-        // always-on transition envelope (no overlap is possible, so: smooth
-        // dip out, cut before the natural gap, rise in)
-        let xf = XFADE_MS.load(std::sync::atomic::Ordering::Relaxed) as f64;
-        if opts.smart && !s.repeat_one && cur_dur >= 30_000.0 && !seek_lock && s.playing {
-            let tail = known.map_or(0.0, |k| k.silence_tail_ms as f64);
-            let end = cur_dur - if tail >= 1000.0 { tail } else { 0.0 };
-            let rem = end - s.pos;
-            if rem < xf {
-                let k = (1.0 - rem / xf).clamp(0.0, 1.0) as f32;
-                out = out.min(amp(-26.0 * k.powf(1.5)));
-                if rem <= 200.0 && !skip_sent {
-                    dlog(&format!("cut pos={:.0} end={:.0} factor={factor:.2}", s.pos, end));
-                    engine.cmd("skip_next");
-                    skip_sent = true;
-                    skip_time = Some(t0);
-                }
+        // always-on transition envelope from the planner. The outgoing track is
+        // Soloist (never overlap_ok), so the plan is sequential: smooth dip
+        // out, cut before the natural gap, rise in. (The planner returns 1.0 /
+        // no cut when smart is off or the track is under 30 s.)
+        if !s.repeat_one && !seek_lock && s.playing {
+            out = out.min(tp.out_gain(s.pos));
+            if tp.should_cut(s.pos) && !skip_sent {
+                dlog(&format!("cut pos={:.0} end={:.0} factor={factor:.2}", s.pos, tp.end_ms));
+                engine.cmd("skip_next");
+                skip_sent = true;
+                skip_time = Some(t0);
             }
         }
-        if let Some((q, from)) = quick {
-            let k = (q.elapsed().as_secs_f32() / 1.2).min(1.0);
-            out = out.min(from * (1.0 - k).powi(2) + 0.02);
-            if k >= 1.0 && !skip_sent {
+        if let Some((q, from, qp)) = quick {
+            let el = q.elapsed().as_secs_f32();
+            out = out.min(qp.quick_gain(from, el));
+            if qp.quick_done(el) && !skip_sent {
                 dlog(&format!("skip after quick fade pos={:.0}", s.pos));
                 engine.cmd("skip_next");
                 skip_sent = true;
@@ -1429,10 +1403,9 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
             if s.playing && s.pos > 50.0 {
                 *t += dt;
             }
-            let len = ((xf / 1000.0) as f32 * 0.5).clamp(1.2, 4.0);
-            let k = (*t / len).min(1.0);
-            env_in = amp(-20.0 * (1.0 - k) * (1.0 - k));
-            if k >= 1.0 {
+            let ip = dj_plan::plan(&prev_side.unwrap_or(cur_side), Some(&cur_side), &settings(opts.smart));
+            env_in = ip.in_gain(*t);
+            if ip.in_done(*t) {
                 xin = None;
             }
         }
@@ -1665,28 +1638,6 @@ mod tests {
         // raw floor counts only when the floor is far enough under the body
         assert!(is_dead(-20.0, -60.0, -30.0, DEAD_REL_DB));
         assert!(!is_dead(-20.0, -60.0, -15.0, DEAD_REL_DB));
-    }
-
-    #[test]
-    fn dj_grid_and_plans() {
-        assert_eq!(next_grid(1000.0, 250.0, 500.0), 1250.0);
-        assert_eq!(next_grid(1250.0, 250.0, 500.0), 1250.0);
-        assert_eq!(prev_grid(1249.0, 250.0, 500.0), 750.0);
-        // 120 BPM: beat 500, bar 2000, 2-bar fade = 4 s
-        let g = Grid { beat: 500.0, bar: 2000.0, phase: 100.0, origin: 100.0 };
-        let (start, end) = plan_cut(200_000.0, Some(g), 120.0, 250.0);
-        assert!((end + 250.0 - 198_100.0).abs() < 1e-6, "end {end}");
-        assert!((end - start - 4000.0).abs() < 1e-6);
-        // without tempo: 3 s fade to the limit
-        assert_eq!(plan_cut(200_000.0, None, 0.0, 250.0), (197_000.0, 200_000.0));
-        // beat-timed skip lands next audio on a downbeat
-        let at = beat_skip(150_000.0, Some(g), 250.0);
-        assert!(((at + 250.0 - 100.0) % 2000.0).abs() < 1e-6 && at >= 150_000.0);
-        // early mix: phrase boundary (16 s) if it fits, else next bar
-        let (_, e) = plan_early(150_000.0, 200_000.0, Some(g), 120.0, 250.0).unwrap();
-        assert!(((e + 250.0 - 100.0) % 16_000.0).abs() < 1e-6);
-        let (_, e) = plan_early(190_000.0, 199_000.0, Some(g), 120.0, 250.0).unwrap();
-        assert!(((e + 250.0 - 100.0) % 2000.0).abs() < 1e-6 && e + 250.0 <= 199_000.0);
     }
 
     #[test]
