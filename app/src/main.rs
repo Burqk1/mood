@@ -1004,6 +1004,7 @@ impl eframe::App for App {
         }
 
         if !self.mini {
+            self.yt_pip(ui, rect, bar);
             self.draw_yt_offer(ui, rect, bar);
         }
         self.run_acts();

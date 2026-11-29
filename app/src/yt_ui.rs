@@ -43,6 +43,8 @@ pub struct Fallback {
 
 /// Playback state of the YouTube engine as App drives it.
 pub struct YtDrive {
+    /// the floating player was closed by the user (until Now Playing shows it again)
+    pub pip_closed: bool,
     /// a load waiting for Soloist to stop: (track, auto hand-over, since)
     pending: Option<(Arc<Track>, bool, Instant)>,
     /// quick fade before a stop ends at
@@ -85,6 +87,7 @@ impl Default for YtDrive {
             vol_sent: None,
             paused_soloist: false,
             slot: None,
+            pip_closed: false,
             search: Arc::default(),
             search_due: None,
             searched: String::new(),
@@ -150,7 +153,7 @@ impl App {
     /// Will the player be on screen this frame (Now Playing or mini, window shown)?
     fn yt_will_show(&self, ctx: &egui::Context) -> bool {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        (self.view == View::Now || self.mini) && !minimized && tray::window_shown()
+        (self.view == View::Now || self.mini || !self.ytd.pip_closed) && !minimized && tray::window_shown()
     }
 
     fn yt_plan(&self) -> dj_plan::TransitionPlan {
@@ -366,6 +369,8 @@ impl App {
 
     /// Play/pause of the YouTube track (transport, Space, media keys, tray).
     pub(crate) fn yt_toggle(&mut self) {
+        // play/pause brings a closed floating player back
+        self.ytd.pip_closed = false;
         let Some(t) = self.yt_now() else { return };
         if self.ytd.pending.is_some() {
             return;
@@ -423,6 +428,40 @@ impl App {
         } else {
             self.engine.cmd("pause");
         }
+    }
+
+    /// Floating player (bottom right, above the bar) while a video plays and
+    /// neither Now Playing nor the mini player shows it. YouTube may only play
+    /// while its player is visible, so this keeps the music going on other pages.
+    pub(crate) fn yt_pip(&mut self, ui: &mut egui::Ui, win: Rect, bar: Rect) {
+        if self.ytd.slot.is_some() {
+            // Now Playing / mini player placed it this frame
+            self.ytd.pip_closed = false;
+            return;
+        }
+        if self.ytd.pip_closed || !self.yt.alive() {
+            return;
+        }
+        let Some(t) = self.yt_now() else { return };
+        let (w, h, head) = (356.0, 200.0, 34.0);
+        let video = Rect::from_min_size(Pos2::new(win.right() - 24.0 - w, bar.top() - 14.0 - h), Vec2::new(w, h));
+        let card = Rect::from_min_max(video.min - Vec2::new(0.0, head), video.max);
+        let p = ui.painter().clone();
+        tinted_shadow(&p, card, 16.0, Color32::BLACK, 1.0);
+        p.rect_filled(card, 16.0, Color32::from_rgb(26, 26, 29));
+        // header: title, open Now Playing, close (pauses)
+        let close_c = Pos2::new(card.right() - 18.0, card.top() + head / 2.0);
+        let open_c = Pos2::new(close_c.x - 30.0, close_c.y);
+        let g = wrapped(ui, &t.title, f_semi(12.5), WHITE, w - 90.0, 1);
+        p.galley(Pos2::new(card.left() + 12.0, card.top() + (head - g.size().y) / 2.0), g, WHITE);
+        if icon_btn(ui, "yt-pip-open", open_c, 13.0, I_EXPAND, 12.0, dim()) {
+            self.acts.push(Act::Go(View::Now));
+        }
+        if icon_btn(ui, "yt-pip-close", close_c, 13.0, "\u{E711}", 11.0, dim()) {
+            self.ytd.pip_closed = true;
+            return;
+        }
+        self.ytd.slot = Some(video);
     }
 
     /// End of frame: put the player where the view reserved room for it, or

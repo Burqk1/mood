@@ -325,7 +325,9 @@ impl YtPlayer {
                 // hidden until the first set_rect places it
                 .with_visible(false)
                 .with_focused(false)
-                .with_background_color((0, 0, 0, 255))
+                // transparent so the page's rounded corners show Mood behind them
+                .with_transparent(true)
+                .with_background_color((0, 0, 0, 0))
                 // playback is started by our own commands (only while visible)
                 .with_autoplay(true)
                 .with_devtools(cfg!(debug_assertions))

@@ -158,7 +158,8 @@ fn parse_video(v: &Value) -> Option<YtVideo> {
         channel_id: sn["channelId"].as_str().unwrap_or_default().to_string(),
         duration_ms: v["contentDetails"]["duration"].as_str().and_then(parse_duration).unwrap_or(0),
         thumb: thumb(sn, &["medium", "high", "default"]),
-        thumb_large: thumb(sn, &["high", "standard", "maxres", "medium", "default"]),
+        // sharpest first: the big cover is drawn at ~450 px
+        thumb_large: thumb(sn, &["maxres", "standard", "high", "medium", "default"]),
         embeddable: v["status"]["embeddable"].as_bool().unwrap_or(true),
     })
 }

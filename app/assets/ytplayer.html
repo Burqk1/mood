@@ -4,12 +4,15 @@
 <meta charset="utf-8">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: transparent; overflow: hidden; }
+  /* rounded like the rest of Mood; the webview itself is transparent */
+  #wrap { position: absolute; inset: 0; border-radius: 14px; overflow: hidden; background: #000;
+          -webkit-mask-image: -webkit-radial-gradient(white, black); }
   #p { width: 100%; height: 100%; display: block; }
 </style>
 </head>
 <body>
-<div id="p"></div>
+<div id="wrap"><div id="p"></div></div>
 <script>
   // Mood YouTube host page (app/src/ytplayer.rs). Official IFrame Player API only.
   // The player fills the whole webview; nothing is drawn over it and its
@@ -57,7 +60,9 @@
     player = new YT.Player("p", {
       width: "100%",
       height: "100%",
-      playerVars: { origin: location.origin, playsinline: 1, rel: 0, enablejsapi: 1 },
+      // controls: 0 — Mood's own bar drives the player (official parameter);
+      // YouTube's logo/branding stays as YouTube renders it.
+      playerVars: { origin: location.origin, playsinline: 1, rel: 0, enablejsapi: 1, controls: 0, fs: 0, iv_load_policy: 3, disablekb: 1 },
       events: {
         onReady: function () { ready = true; player.unMute(); send({ ev: "ready" }); },
         onStateChange: function (e) { state = e.data; send({ ev: "state", v: e.data }); time(); },
