@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.png" width="160" alt="Müzik"></p>
+
 # Müzik
 
 Windows için hafif, cam görünümlü bir Spotify istemcisi. Ses, Spotify'ın resmi **Soloist** bileşeniyle çalar; kütüphane, arama ve çalma listeleri Spotify Web API'den gelir.

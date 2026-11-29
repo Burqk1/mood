@@ -5,3 +5,4 @@ soloist/
 *.png
 dist/
 installer/target/
+!docs/logo.png

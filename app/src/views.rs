@@ -260,7 +260,7 @@ impl App {
 
     fn welcome(&mut self, ui: &mut egui::Ui, body: Rect) {
         let c = body.center() - Vec2::new(0.0, 60.0);
-        ui.painter().text(c - Vec2::new(0.0, 60.0), Align2::CENTER_CENTER, I_MUSIC, f_icon(54.0), rgb(self.accent));
+        self.logo(ui, Rect::from_center_size(c - Vec2::new(0.0, 74.0), Vec2::splat(96.0)));
         ui.painter().text(c, Align2::CENTER_CENTER, "Spotify kütüphanene bağlan", f_serif(36.0), WHITE);
         let g = wrapped(ui, "Beğendiğin şarkılar, çalma listelerin, albümlerin ve arama için Spotify hesabınla bir kez giriş yap. Giriş, tarayıcıda Spotify'ın kendi sayfasında olur.", f_reg(15.0), dim(), 460.0, 4);
         let gs = g.size();

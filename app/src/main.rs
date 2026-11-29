@@ -332,6 +332,7 @@ pub struct App {
     setup_clip: Option<String>,
     np_leave: Option<Instant>,
     np_alpha: f32,
+    logo_tex: Option<egui::TextureHandle>,
     /// middle-click autoscroll: (anchor, started, dragged while held)
     autoscroll: Option<(Pos2, Instant, bool)>,
     np_layout_art: Rect,
@@ -470,6 +471,7 @@ impl App {
             setup_clip: None,
             np_leave: None,
             np_alpha: 1.0,
+            logo_tex: None,
             autoscroll: None,
             np_layout_art: Rect::NOTHING,
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
@@ -592,6 +594,15 @@ impl App {
                 ctx.request_repaint();
             }
         }
+    }
+
+    /// The app logo (embedded 128×128 RGBA).
+    pub fn logo(&mut self, ui: &egui::Ui, r: Rect) {
+        let tex = self.logo_tex.get_or_insert_with(|| {
+            let img = egui::ColorImage::from_rgba_unmultiplied([128, 128], include_bytes!("../logo128.rgba"));
+            ui.ctx().load_texture("app-logo", img, egui::TextureOptions::LINEAR)
+        });
+        egui::Image::new((tex.id(), r.size())).paint_at(ui, r);
     }
 
     /// Artwork that floats: a shadow tinted with its own colours, then the image.
@@ -973,8 +984,7 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui, side: Rect) {
         let accent = rgb(self.accent);
         let p = ui.painter().clone();
-        p.circle_filled(Pos2::new(side.left() + 30.0, side.top() + 34.0), 11.0, accent);
-        p.text(Pos2::new(side.left() + 30.0, side.top() + 34.0), Align2::CENTER_CENTER, I_MUSIC, f_icon(11.0), Color32::from_rgb(16, 14, 22));
+        self.logo(ui, Rect::from_center_size(Pos2::new(side.left() + 30.0, side.top() + 34.0), Vec2::splat(28.0)));
         p.text(Pos2::new(side.left() + 50.0, side.top() + 33.0), Align2::LEFT_CENTER, "Müzik", f_serif(25.0), WHITE);
         let on = self.view == View::Settings;
         if icon_btn(ui, "nav-settings", Pos2::new(side.right() - 30.0, side.top() + 34.0), 16.0, menus::I_SETTINGS, 15.0, if on { WHITE } else { dim() }) {
