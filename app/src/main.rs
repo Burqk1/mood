@@ -339,6 +339,8 @@ pub struct App {
     logo_tex: Option<egui::TextureHandle>,
     /// own playlists (id, name) for menus drawn while the store is locked
     own_pls: Vec<(String, String)>,
+    /// scroll-area salt of the table under the next page header (collapse on scroll)
+    hdr_salt: Option<String>,
     /// middle-click autoscroll: (anchor, started, dragged while held)
     autoscroll: Option<(Pos2, Instant, bool)>,
     np_layout_art: Rect,
@@ -479,6 +481,7 @@ impl App {
             np_alpha: 1.0,
             logo_tex: None,
             own_pls: Vec::new(),
+            hdr_salt: None,
             autoscroll: None,
             np_layout_art: Rect::NOTHING,
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),

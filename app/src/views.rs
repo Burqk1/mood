@@ -662,6 +662,36 @@ impl App {
     /// Returns (play clicked, shuffle clicked, play button centre).
     fn header(&mut self, ui: &mut egui::Ui, image: Option<&str>, round: bool, kind: &str, title: &str, sub: &str, is_ctx_playing: bool) -> (bool, bool, Pos2) {
         let w = ui.available_width();
+        // scrolled down → compact sticky bar so more rows fit (like Spotify)
+        if let Some(salt) = self.hdr_salt.take() {
+            let sid = ui.make_persistent_id(egui::IdSalt::new(salt.as_str()));
+            let off = egui::scroll_area::State::load(ui.ctx(), sid).map(|s| s.offset().y).unwrap_or(0.0);
+            let key = ui.make_persistent_id(("hdr-collapsed", salt.as_str()));
+            let mut col = ui.ctx().data(|d| d.get_temp::<bool>(key)).unwrap_or(false);
+            if !col && off > 40.0 {
+                col = true;
+            } else if col && off < 4.0 {
+                col = false;
+            }
+            ui.ctx().data_mut(|d| d.insert_temp(key, col));
+            if col {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
+                let cy = r.center().y;
+                let play = play_btn(ui, &format!("hdr-c-{title}"), Pos2::new(r.left() + 24.0, cy), 22.0, rgb(self.accent), is_ctx_playing);
+                let art = Rect::from_min_size(Pos2::new(r.left() + 60.0, cy - 22.0), Vec2::splat(44.0));
+                match image {
+                    Some(url) => {
+                        let url = url.to_string();
+                        self.img(ui, &url, 96, art, if round { 22.0 } else { 6.0 });
+                    }
+                    None => self.liked_art(ui, art, 6.0),
+                }
+                let g = wrapped(ui, title, f_serif(28.0), WHITE, (r.right() - 430.0 - art.right()).max(120.0), 1);
+                ui.painter().galley(Pos2::new(art.right() + 14.0, cy - g.size().y / 2.0), g, WHITE);
+                ui.painter().line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, Color32::from_white_alpha(18)));
+                return (play, false, Pos2::new(r.right() - 416.0, cy));
+            }
+        }
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 220.0), Sense::hover());
         let art = Rect::from_min_size(r.min, Vec2::splat(200.0));
         let radius = if round { 100.0 } else { 8.0 };
@@ -720,14 +750,14 @@ impl App {
             for (i, c) in tiles.iter().enumerate() {
                 let r = Rect::from_min_size(grid.min + Vec2::new((i % cols) as f32 * (tw + gap), (i / cols) as f32 * (64.0 + gap)), Vec2::new(tw, 64.0));
                 let resp = ui.interact(r, ui.make_persistent_id(("tile", i)), Sense::click());
-                ui.painter().rect_filled(r, 18.0, Color32::from_white_alpha(if resp.hovered() { 26 } else { 12 }));
-                ui.painter().rect_stroke(r, 18.0, egui::Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 40 } else { 18 })), egui::StrokeKind::Inside);
+                ui.painter().rect_filled(r, 8.0, Color32::from_white_alpha(if resp.hovered() { 26 } else { 12 }));
+                ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 40 } else { 18 })), egui::StrokeKind::Inside);
                 let art = Rect::from_min_size(r.min, Vec2::splat(64.0));
                 if c.id == "__liked" {
-                    self.liked_art(ui, art, 18.0);
+                    self.liked_art(ui, art, 8.0);
                 } else {
                     let url = c.image.clone();
-                    self.img(ui, &url, 160, art, 18.0);
+                    self.img(ui, &url, 160, art, 8.0);
                 }
                 let g = wrapped(ui, &c.name, f_semi(15.0), WHITE, tw - 130.0, 2);
                 let gh = g.size().y;
@@ -859,6 +889,7 @@ impl App {
         let dur = if mins >= 60 { format!("{} sa. {} dk.", mins / 60, mins % 60) } else { format!("{mins} dk.") };
         let sub = format!("{} · {} şarkı, {}{}", store.user_name, store.liked_total, dur, if store.liked_loading { " · yükleniyor…" } else { "" });
         let ctx_playing = st.playing() && st.context.eq_ignore_ascii_case("Liked Songs");
+        self.hdr_salt = Some(if self.liked_chip == 0 { "liked".to_string() } else { format!("liked-{}", self.liked_chip) });
         let (play, shuffle, _) = self.header(ui, None, false, "ÇALMA LİSTESİ", "Beğenilen Şarkılar", &sub, ctx_playing);
         if play {
             if ctx_playing {
@@ -1057,6 +1088,9 @@ impl App {
         };
         let ctx_playing = st.playing() && !page.title.is_empty() && st.context == page.title;
         let image = page.image.clone();
+        if kind != Kind::Artist {
+            self.hdr_salt = Some(key.clone());
+        }
         let (play, shuffle, pc) = self.header(ui, Some(&image), kind == Kind::Artist, label, &page.title.clone(), &sub, ctx_playing);
         let owned = kind == Kind::Playlist && store.playlists.iter().any(|c| c.id == id && c.owned);
         let ex = pc + Vec2::new(116.0, 0.0);
