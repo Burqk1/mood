@@ -187,7 +187,7 @@ impl App {
         let ctx = &self.ctx;
         if on {
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(300.0, 440.0)));
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(360.0, 540.0)));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(360.0, 520.0)));
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
         } else {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
@@ -199,9 +199,11 @@ impl App {
     /// Layout of the mini player: (artwork, glass card).
     pub(crate) fn mini_layout(rect: Rect) -> (Rect, Rect) {
         let pad = 12.0;
-        let side = (rect.width() - 2.0 * pad).min(rect.height() - 190.0).max(120.0);
+        // compact control card under the artwork (never over it)
+        let card_h = 150.0;
+        let side = (rect.width() - 2.0 * pad).min(rect.height() - 2.0 * pad - 10.0 - card_h).max(120.0);
         let art = Rect::from_min_size(Pos2::new(rect.center().x - side / 2.0, rect.top() + pad), Vec2::splat(side));
-        let card = Rect::from_min_max(Pos2::new(rect.left() + pad, art.bottom() - 54.0), Pos2::new(rect.right() - pad, rect.bottom() - pad));
+        let card = Rect::from_min_max(Pos2::new(rect.left() + pad, art.bottom() + 10.0), Pos2::new(rect.right() - pad, (art.bottom() + 10.0 + card_h).max(rect.bottom() - pad)));
         (art, card)
     }
 
@@ -213,18 +215,20 @@ impl App {
         if icon_btn(ui, "mini-exit", Pos2::new(art.right() - 22.0, art.top() + 22.0), 16.0, I_EXPAND, 13.0, WHITE) {
             self.set_mini(false);
         }
-        let x = card.left() + 22.0;
-        let tw = card.width() - 44.0;
+        let x = card.left() + 20.0;
+        let tw = card.width() - 40.0;
+        let vol_w = 64.0;
+        let title_w = tw - vol_w - 44.0;
         if let Some(t) = &st.track {
-            let g = wrapped(ui, &t.name, f_bold(18.0), WHITE, tw, 1);
-            ui.painter().galley(Pos2::new(x, card.top() + 18.0), g, WHITE);
-            let g = wrapped(ui, &t.artists, f_reg(14.0), dim(), tw, 1);
-            ui.painter().galley(Pos2::new(x, card.top() + 44.0), g, WHITE);
+            let g = wrapped(ui, &t.name, f_semi(16.5), WHITE, title_w, 1);
+            ui.painter().galley(Pos2::new(x, card.top() + 14.0), g, WHITE);
+            let g = wrapped(ui, &t.artists, f_reg(13.0), dim(), title_w, 1);
+            ui.painter().galley(Pos2::new(x, card.top() + 37.0), g, WHITE);
         }
-        let track_r = Rect::from_min_size(Pos2::new(x + 34.0, card.top() + 80.0), Vec2::new(tw - 68.0, 5.0));
-        let vol_track = Rect::from_min_size(Pos2::new(x + 40.0, card.bottom() - 26.0), Vec2::new(tw - 80.0, 5.0));
+        let track_r = Rect::from_min_size(Pos2::new(x + 34.0, card.top() + 72.0), Vec2::new(tw - 68.0, 4.0));
+        let vol_track = Rect::from_min_size(Pos2::new(card.right() - 20.0 - vol_w, card.top() + 25.0), Vec2::new(vol_w, 4.0));
         self.seek_and_volume(ui, st, track_r, vol_track);
-        self.transport(ui, st, Pos2::new(card.center().x, card.top() + 120.0), false);
+        self.transport(ui, st, Pos2::new(card.center().x, card.top() + 113.0), false);
     }
 }
 

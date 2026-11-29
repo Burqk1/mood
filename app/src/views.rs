@@ -70,6 +70,7 @@ fn section(ui: &mut egui::Ui, text: &str) {
 /// Right-click menu for playlist / album / artist cards and sidebar rows.
 pub fn card_menu(resp: &egui::Response, c: &Card, uid: &str, in_library: bool, acts: &mut Vec<Act>) {
     resp.context_menu(|ui| {
+            menu_style(ui);
         let ctx = if c.id == "__liked" { format!("spotify:user:{uid}:collection") } else { c.uri.clone() };
         if mi(ui, I_PLAY, "Çal") {
             acts.push(Act::PlayCtx(ctx.clone(), None));
@@ -82,7 +83,9 @@ pub fn card_menu(resp: &egui::Response, c: &Card, uid: &str, in_library: bool, a
         if c.id == "__liked" {
             return;
         }
-        ui.separator();
+        ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
         if c.kind == Kind::Playlist && c.owned {
             if mi(ui, crate::menus::I_EDIT, "Yeniden adlandır…") {
                 acts.push(Act::Dialog(crate::menus::Dialog::Rename(c.id.clone(), c.name.clone(), false)));
@@ -327,6 +330,7 @@ impl App {
         let artists = t.artists.clone();
         let (uri, album_id, album) = (t.uri.clone(), t.album_id.clone(), t.album.clone());
         resp.context_menu(|ui| {
+            menu_style(ui);
             if mi(ui, I_LIST, "Sıraya ekle") {
                 acts.push(Act::Queue(uri.clone()));
                 ui.close();
@@ -336,11 +340,14 @@ impl App {
                 ui.close();
             }
             ui.menu_button(mi_text(crate::menus::I_ADD, "Çalma listesine ekle"), |ui| {
+                menu_style(ui);
                 if mi(ui, crate::menus::I_ADD, "Yeni çalma listesi…") {
                     acts.push(Act::Dialog(menus::Dialog::Create(String::new(), false)));
                     ui.close();
                 }
-                ui.separator();
+                ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
                 let mut any = false;
                 for pl in rc.playlists.iter().filter(|c| c.owned) {
                     any = true;
@@ -359,7 +366,9 @@ impl App {
                     ui.close();
                 }
             }
+            ui.add_space(3.0);
             ui.separator();
+            ui.add_space(3.0);
             for (name, id) in &artists {
                 if !id.is_empty() && mi(ui, crate::menus::I_PEOPLE, &format!("Sanatçıya git: {name}")) {
                     acts.push(Act::Go(View::Open(Kind::Artist, id.clone())));

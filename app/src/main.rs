@@ -143,7 +143,7 @@ fn install_fonts(ctx: &egui::Context) {
         s.visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(34));
         s.visuals.menu_corner_radius = egui::CornerRadius::same(14);
         s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(130) };
-        s.spacing.menu_margin = egui::Margin::same(7);
+        s.spacing.menu_margin = egui::Margin::same(9);
         s.spacing.button_padding = Vec2::new(12.0, 8.0);
         s.spacing.menu_width = 230.0;
         s.spacing.item_spacing.y = 1.0;
@@ -508,14 +508,23 @@ pub fn icon_btn(ui: &mut egui::Ui, id: &str, c: Pos2, r: f32, glyph: &str, size:
 /// Menu row text: icon glyph + label.
 pub fn mi_text(icon: &str, label: &str) -> egui::text::LayoutJob {
     let mut j = egui::text::LayoutJob::default();
-    j.append(icon, 0.0, egui::TextFormat { font_id: f_icon(13.0), color: dim(), valign: egui::Align::Center, ..Default::default() });
-    j.append(label, 12.0, egui::TextFormat { font_id: f_semi(13.5), color: WHITE, valign: egui::Align::Center, ..Default::default() });
+    j.append(icon, 2.0, egui::TextFormat { font_id: f_icon(14.0), color: dim(), valign: egui::Align::Center, ..Default::default() });
+    j.append(label, 16.0, egui::TextFormat { font_id: f_semi(14.0), color: WHITE, valign: egui::Align::Center, ..Default::default() });
     j
 }
 
 /// Context-menu row with an icon.
 pub fn mi(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
-    ui.add(egui::Button::new(mi_text(icon, label)).min_size(Vec2::new(214.0, 0.0))).clicked()
+    ui.add(egui::Button::new(mi_text(icon, label)).min_size(Vec2::new(236.0, 38.0))).clicked()
+}
+
+/// Roomy rows inside a context menu / submenu.
+pub fn menu_style(ui: &mut egui::Ui) {
+    let s = ui.spacing_mut();
+    s.interact_size.y = 38.0;
+    s.button_padding = Vec2::new(14.0, 10.0);
+    s.item_spacing.y = 3.0;
+    ui.set_min_width(250.0);
 }
 
 /// Small frosted play disc shown on hovered cards/tiles.

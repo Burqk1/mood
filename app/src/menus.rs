@@ -206,11 +206,26 @@ impl App {
         let screen = ui.max_rect();
         let ctx = ui.ctx().clone();
         let w = 300.0;
-        let h: f32 = items.iter().map(|i| if i.act.is_some() { 40.0 } else { 30.0 }).sum::<f32>() + 16.0;
-        let panel = match &p {
-            Pop::Devices(a) | Pop::More(a) => Rect::from_min_size(Pos2::new((a.x - w / 2.0).clamp(screen.left() + 8.0, screen.right() - w - 8.0), a.y - h - 14.0), Vec2::new(w, h)),
-            Pop::Playlist(a, ..) => Rect::from_min_size(Pos2::new(a.x.clamp(screen.left() + 8.0, screen.right() - w - 8.0), a.y + 8.0), Vec2::new(w, h)),
+        let (row_h, head_h) = (36.0, 28.0);
+        let h: f32 = items.iter().map(|i| if i.act.is_some() { row_h } else { head_h }).sum::<f32>() + 16.0;
+        // keep the panel inside the window; scroll when it does not fit
+        let (top, ph) = match &p {
+            Pop::Devices(a) | Pop::More(a) => {
+                let room = (a.y - 14.0 - (screen.top() + 8.0)).max(160.0);
+                let ph = h.min(room);
+                (a.y - 14.0 - ph, ph)
+            }
+            Pop::Playlist(a, ..) => {
+                let room = (screen.bottom() - 8.0 - (a.y + 8.0)).max(160.0);
+                (a.y + 8.0, h.min(room))
+            }
         };
+        let x = match &p {
+            Pop::Devices(a) | Pop::More(a) => a.x - w / 2.0,
+            Pop::Playlist(a, ..) => a.x,
+        }
+        .clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0));
+        let panel = Rect::from_min_size(Pos2::new(x, top.max(screen.top() + 8.0)), Vec2::new(w, ph));
         let accent = self.accent;
         let mut chosen: Option<PA> = None;
         let mut close = false;
@@ -221,31 +236,36 @@ impl App {
                 close = true;
             }
             glass_panel(ui, panel, accent);
-            let mut y = panel.top() + 8.0;
-            for (i, it) in items.iter().enumerate() {
-                if it.act.is_none() {
-                    let g = kicker(ui, &it.label, 10.0, faint());
-                    ui.painter().galley(Pos2::new(panel.left() + 18.0, y + 17.0 - g.size().y / 2.0), g, WHITE);
-                    y += 30.0;
-                    continue;
+            let inner = panel.shrink2(Vec2::new(6.0, 8.0));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            child.set_clip_rect(inner);
+            egui::ScrollArea::vertical().id_salt("pop-scroll").max_height(inner.height()).auto_shrink([false, true]).show(&mut child, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let iw = ui.available_width();
+                for (i, it) in items.iter().enumerate() {
+                    if it.act.is_none() {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(iw, head_h), Sense::hover());
+                        let g = kicker(ui, &it.label, 10.0, faint());
+                        ui.painter().galley(Pos2::new(r.left() + 12.0, r.center().y + 3.0 - g.size().y / 2.0), g, WHITE);
+                        continue;
+                    }
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(iw, row_h), Sense::click());
+                    let _ = i;
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(22));
+                    }
+                    let col = if it.on { rgb(accent) } else { WHITE };
+                    ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, it.icon, f_icon(14.0), col);
+                    let g = wrapped(ui, &it.label, f_semi(13.5), col, iw - 74.0, 1);
+                    ui.painter().galley(Pos2::new(r.left() + 42.0, r.center().y - g.size().y / 2.0), g, WHITE);
+                    if it.on {
+                        ui.painter().text(Pos2::new(r.right() - 16.0, r.center().y), Align2::CENTER_CENTER, I_CHECK, f_icon(12.0), col);
+                    }
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        chosen = it.act.clone();
+                    }
                 }
-                let r = Rect::from_min_size(Pos2::new(panel.left() + 6.0, y), Vec2::new(w - 12.0, 40.0));
-                let resp = ui.interact(r, egui::Id::new(("pop-it", i)), Sense::click());
-                if resp.hovered() {
-                    ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(22));
-                }
-                let col = if it.on { rgb(accent) } else { WHITE };
-                ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, it.icon, f_icon(14.0), col);
-                let g = wrapped(ui, &it.label, f_semi(13.5), col, w - 80.0, 1);
-                ui.painter().galley(Pos2::new(r.left() + 42.0, r.center().y - g.size().y / 2.0), g, WHITE);
-                if it.on {
-                    ui.painter().text(Pos2::new(r.right() - 16.0, r.center().y), Align2::CENTER_CENTER, I_CHECK, f_icon(12.0), col);
-                }
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    chosen = it.act.clone();
-                }
-                y += 40.0;
-            }
+            });
         });
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             close = true;

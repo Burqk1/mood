@@ -37,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// The app itself, embedded at build time (see build.rs / MUZIK_EXE).
 static APP_EXE: &[u8] = include_bytes!(env!("MUZIK_EXE_PATH"));
 
-const APP_VERSION: &str = "0.4.1";
+const APP_VERSION: &str = "0.4.2";
 const TITLE: &str = "Müzik Kurulum";
 const UNINST_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Muzik";
 const LNK_NAME: &str = "Müzik.lnk";
