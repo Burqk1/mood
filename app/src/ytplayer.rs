@@ -647,7 +647,8 @@ pub fn debug_from_env() -> Option<String> {
 
 pub fn run_debug(video: String) -> eframe::Result {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Mood YouTube test").with_inner_size([560.0, 420.0]).with_min_inner_size([420.0, 360.0]),
+        // (does not take the focus from whatever the user is doing)
+        viewport: egui::ViewportBuilder::default().with_title("Mood YouTube test").with_inner_size([560.0, 420.0]).with_min_inner_size([420.0, 360.0]).with_active(false),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -658,7 +659,7 @@ pub fn run_debug(video: String) -> eframe::Result {
     let script = std::env::var("MOOD_YT_SCRIPT").is_ok_and(|s| s == "move");
     let opts = if script {
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_title("Mood YouTube test").with_inner_size([760.0, 560.0]),
+            viewport: egui::ViewportBuilder::default().with_title("Mood YouTube test").with_inner_size([760.0, 560.0]).with_active(false),
             renderer: eframe::Renderer::Glow,
             ..Default::default()
         }
@@ -733,7 +734,8 @@ impl eframe::App for Debug {
             }
         }
         if let Some(s) = self.secs {
-            if self.t0.elapsed().as_secs_f32() > s {
+            if self.t0.elapsed().as_secs_f32() > s && self.player.alive() {
+                self.note(format!("end: {:?} at {:.1}s", self.player.state(), self.pos as f32 / 1000.0));
                 self.player.destroy();
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
