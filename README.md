@@ -30,6 +30,9 @@ Resmi Spotify uygulamasına göre yaklaşık 5 kat az RAM kullanır ve 7 kat hı
 - Gerçek görselleştirici (Windows ses çıkışından spektrum), ses çıkışı seçici, kayıpsız ses seviyesi modu (Soloist %100)
 - Yumuşak geçiş, sanatçı karışımı, tam ekran şarkı sözleri, listede sürükle-bırak sıralama
 - Podcast'ler, dinleme istatistikleri, Last.fm scrobble, sistem tepsisi ve Windows ile başlatma
+- Akıllı geçiş (sondaki sessizliği atlar), ses dengeleme, tempo/enerji öğrenme
+- Senin için karışımlar (Senin karışımın, Sakin, Enerjik, Odak, Keşfet) ve sonsuz çalma
+- Cam menüler, tema rengi sabitleme ve renk profilleri, Ayarlar sayfası, kullanılamayan şarkıları gri gösterme
 
 ## Performans (aynı bilgisayar)
 

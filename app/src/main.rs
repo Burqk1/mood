@@ -238,6 +238,7 @@ pub enum Act {
     Dialog(menus::Dialog),
     Reorder(String, usize, usize),
     ArtistMix(String, String),
+    Mix(mixes::MixKind),
 }
 
 pub struct App {
@@ -300,7 +301,8 @@ pub struct App {
     drag_to: Option<usize>,
     lyrics_full: bool,
     started_hidden: bool,
-    analyzer: audio::Analyzer,
+    analyzer: Arc<audio::Analyzer>,
+    dj: dj::Dj,
     analyzer_on: bool,
     levels: audio::Levels,
     out_devices: Vec<audio::Device>,
@@ -318,6 +320,9 @@ pub struct App {
     setup_tick: Instant,
     setup_zip: Option<std::path::PathBuf>,
     setup_clip: Option<String>,
+    np_leave: Option<Instant>,
+    mixes: Arc<mixes::Mixes>,
+    mixes_started: bool,
 }
 
 impl App {
@@ -327,6 +332,11 @@ impl App {
         let g = glass::Gl::new(gl).unwrap_or_else(|e| panic!("shader: {e}"));
         let engine = soloist::start(cc.egui_ctx.clone());
         let api_for_pods = Api::new(cc.egui_ctx.clone());
+        let analyzer = {
+            let a = audio::Analyzer::start();
+            a.set_device(settings::Settings::load().audio_device);
+            Arc::new(a)
+        };
         {
             let eng = engine.clone();
             let ctx = cc.egui_ctx.clone();
@@ -369,7 +379,7 @@ impl App {
             });
         }
         App {
-            engine,
+            engine: engine.clone(),
             api: api_for_pods.clone(),
             images: images::Images::new(cc.egui_ctx.clone()),
             gl: Arc::new(Mutex::new(g)),
@@ -422,11 +432,8 @@ impl App {
             drag_to: None,
             lyrics_full: false,
             started_hidden: false,
-            analyzer: {
-                let a = audio::Analyzer::start();
-                a.set_device(settings::Settings::load().audio_device);
-                a
-            },
+            analyzer: analyzer.clone(),
+            dj: dj::Dj::start(engine.clone(), analyzer.clone()),
             analyzer_on: false,
             levels: audio::Levels::default(),
             out_devices: Vec::new(),
@@ -443,6 +450,9 @@ impl App {
             setup_tick: Instant::now(),
             setup_zip: None,
             setup_clip: None,
+            np_leave: None,
+            mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
+            mixes_started: false,
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -493,6 +503,7 @@ impl App {
                 Act::Dialog(d) => self.dialog = Some(d),
                 Act::Reorder(id, from, to) => self.api.reorder(id, from, to),
                 Act::ArtistMix(id, name) => self.api.artist_mix(id, name),
+                Act::Mix(k) => self.mixes.play(k),
             }
         }
     }
@@ -746,13 +757,14 @@ impl App {
 
         let bp = self.settings.bitperfect;
         let dev = self.settings.audio_device.clone();
-        let vol = self.vol_drag.unwrap_or(if bp { self.sys_vol } else { st.volume as f32 / 100.0 });
+        let vol = self.vol_drag.unwrap_or(if bp { self.sys_vol } else { self.dj.user_volume() as f32 / 100.0 });
         if icon_btn(ui, "mute", Pos2::new(vol_track.left() - 22.0, vol_track.center().y), 15.0, if vol <= 0.001 { I_MUTE } else { I_VOLUME }, 15.0, if bp { rgb(self.accent) } else { dim() }) {
             if bp {
                 self.sys_vol = if self.sys_vol <= 0.001 { 0.4 } else { 0.0 };
                 audio::set_volume(dev.as_deref(), self.sys_vol);
             } else {
-                self.engine.cmd_with("set_volume", json!({"volume": if st.volume == 0 { 40 } else { 0 }}));
+                let uv = self.dj.user_volume();
+                self.dj.set_user_volume(if uv == 0 { 40 } else { 0 });
             }
         }
         let (vlive, vrel) = glass_slider(ui, "vol", vol_track, vol);
@@ -773,15 +785,11 @@ impl App {
         }
         if let Some(v) = vlive {
             self.vol_drag = Some(v);
-            if self.last_vol_send.elapsed() > Duration::from_millis(120) {
-                self.engine.cmd_with("set_volume", json!({"volume": (v * 100.0).round() as u8}));
-                self.last_vol_send = Instant::now();
-            }
+            self.dj.set_user_volume((v * 100.0).round() as u8);
         }
         if vrel {
             if let Some(v) = self.vol_drag.or(vlive) {
-                self.engine.cmd_with("set_volume", json!({"volume": (v * 100.0).round() as u8}));
-                self.engine.state.lock().unwrap().volume = (v * 100.0).round() as u8;
+                self.dj.set_user_volume((v * 100.0).round() as u8);
             }
             self.vol_drag = None;
         }
@@ -1022,9 +1030,8 @@ impl App {
 
     fn now_playing(&mut self, ui: &mut egui::Ui, st: &soloist::State, rect: Rect, bar: Rect, queue: Option<Rect>, art: Rect) {
         let ca_right = queue.map_or(rect.right(), |q| q.left());
-        if icon_btn(ui, "np-back", Pos2::new(rect.left() + 40.0, rect.top() + 36.0), 18.0, I_DOWN, 16.0, WHITE) {
-            let v = self.back.pop().unwrap_or(View::Home);
-            self.view = v;
+        if icon_btn(ui, "np-back", Pos2::new(rect.left() + 40.0, rect.top() + 36.0), 18.0, I_DOWN, 16.0, WHITE) && self.np_leave.is_none() {
+            self.np_leave = Some(Instant::now());
         }
         if icon_btn(ui, "np-mini", Pos2::new(ca_right - 40.0, rect.top() + 36.0), 18.0, I_MINI, 15.0, WHITE) {
             self.set_mini(true);
@@ -1153,17 +1160,27 @@ impl App {
                 ui.painter().text(Pos2::new(q.left() + 26.0, yy), Align2::LEFT_TOP, "Sırada şarkı yok", f_reg(14.0), dim());
             }
             for it in &st.upcoming {
-                if yy + 46.0 > q.bottom() - 16.0 {
+                if yy + 48.0 > q.bottom() - 16.0 {
                     break;
                 }
-                let g = wrapped(ui, &it.name, f_semi(15.0), WHITE, q.width() - 52.0, 1);
-                ui.painter().galley(Pos2::new(q.left() + 26.0, yy), g, WHITE);
-                let g = wrapped(ui, &it.artists, f_reg(13.0), dim(), q.width() - 52.0, 1);
-                ui.painter().galley(Pos2::new(q.left() + 26.0, yy + 21.0), g, WHITE);
-                if it.source == "queue" {
-                    ui.painter().circle_filled(Pos2::new(q.left() + 14.0, yy + 11.0), 3.0, rgb(self.accent));
+                let art = Rect::from_min_size(Pos2::new(q.left() + 22.0, yy), Vec2::splat(44.0));
+                match it.row.as_ref().map(|r| r.image.clone()).filter(|u| !u.is_empty()) {
+                    Some(u) => self.img(ui, &u, 96, art, 7.0),
+                    None => {
+                        ui.painter().rect_filled(art, 7.0, Color32::from_white_alpha(16));
+                        ui.painter().text(art.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(14.0), faint());
+                    }
                 }
-                yy += 52.0;
+                let tx = art.right() + 12.0;
+                let tw = q.right() - 22.0 - tx;
+                let g = wrapped(ui, &it.name, f_semi(14.5), WHITE, tw, 1);
+                ui.painter().galley(Pos2::new(tx, yy + 3.0), g, WHITE);
+                let g = wrapped(ui, &it.artists, f_reg(12.5), dim(), tw, 1);
+                ui.painter().galley(Pos2::new(tx, yy + 24.0), g, WHITE);
+                if it.source == "queue" {
+                    ui.painter().circle_filled(Pos2::new(q.left() + 13.0, art.center().y), 3.0, rgb(self.accent));
+                }
+                yy += 56.0;
             }
         }
     }
@@ -1287,16 +1304,18 @@ impl eframe::App for App {
 
         // keyboard (only when no text field has focus)
         self.tick_sleep(&st);
-        self.tick_fade(&st);
         if let Some(s) = self.stats.as_mut() {
             s.tick(&st);
         }
-        let want_an = self.settings.visualizer && self.live && st.playing() && !self.mini;
-        if want_an != self.analyzer_on {
-            self.analyzer_on = want_an;
-            self.analyzer.set_running(want_an);
+        if !self.mixes_started && self.api.store.lock().unwrap().logged_in {
+            self.mixes_started = true;
+            self.mixes.prefetch();
         }
-        self.levels = if want_an { self.analyzer.levels() } else { audio::Levels::default() };
+        self.mixes.tick_endless(&st, &self.engine);
+        let viz = self.settings.visualizer && self.live && !self.mini;
+        self.dj.set_options(self.settings.fade, self.settings.level, self.settings.analyze, viz);
+        self.analyzer_on = viz && st.playing();
+        self.levels = if self.analyzer_on { self.analyzer.levels() } else { audio::Levels::default() };
         if self.settings.bitperfect && self.live && self.vol_drag.is_none() && self.sys_vol_at.elapsed() > Duration::from_secs(1) {
             self.sys_vol_at = Instant::now();
             if let Some(v) = audio::get_volume(self.settings.audio_device.as_deref()) {
@@ -1325,7 +1344,11 @@ impl eframe::App for App {
                 self.engine.cmd("skip_prev");
             }
             if ctx.input(|i| i.key_pressed(Key::Escape) || (i.modifiers.alt && i.key_pressed(Key::ArrowLeft))) {
-                if let Some(v) = self.back.pop() {
+                if self.view == View::Now {
+                    if self.np_leave.is_none() {
+                        self.np_leave = Some(Instant::now());
+                    }
+                } else if let Some(v) = self.back.pop() {
                     self.view = v;
                 }
             }
@@ -1348,6 +1371,18 @@ impl eframe::App for App {
             let mut art = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 72.0 + (avail_h - size) / 2.0), Vec2::splat(size));
             if self.lyrics_full {
                 art = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 66.0), Vec2::splat(112.0));
+            }
+            if let Some(t0) = self.np_leave {
+                let k = (t0.elapsed().as_secs_f32() / 0.36).min(1.0);
+                let e = k * k * k;
+                if self.bar_art.is_positive() {
+                    art = Rect::from_min_max(art.min.lerp(self.bar_art.min, e), art.max.lerp(self.bar_art.max, e));
+                }
+                if k >= 1.0 {
+                    self.np_leave = None;
+                    self.view = self.back.pop().unwrap_or(View::Home);
+                }
+                ctx.request_repaint();
             }
             if let Some((from, t0)) = self.np_from {
                 let k = (t0.elapsed().as_secs_f32() / 0.42).min(1.0);

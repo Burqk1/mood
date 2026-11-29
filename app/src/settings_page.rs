@@ -117,10 +117,26 @@ impl App {
 
             // ---------------------------------------------------------- playback
             section(ui, "ÇALMA");
-            let (r, resp) = row(ui, "fade", "Yumuşak geçiş", "Şarkının son 4 saniyesi kısılır, yenisi yavaşça açılır");
+            let (r, resp) = row(ui, "fade", "Akıllı geçiş", "Şarkı sonu yumuşakça kısılır, sondaki sessizlik atlanır, yenisi yavaşça açılır");
             switch(ui, r, self.settings.fade, accent, "fade");
             if resp.clicked() {
                 acts.push(PA::Fade);
+            }
+            let gain = self.dj.current_gain_db();
+            let (r, resp) = row(ui, "level", "Ses dengeleme", &format!("Şarkılar arası ses yüksekliği eşitlenir · şu an {gain:+.1} dB"));
+            switch(ui, r, self.settings.level, accent, "level");
+            if resp.clicked() {
+                acts.push(PA::Level);
+            }
+            let (r, resp) = row(ui, "analyze", "Tempo ve enerji öğrenme", &format!("Dinlediğin şarkıları ölçer, karışımları akıcı sıralar · {} şarkı öğrenildi", self.dj.known_tracks()));
+            switch(ui, r, self.settings.analyze, accent, "analyze");
+            if resp.clicked() {
+                acts.push(PA::Analyze);
+            }
+            let (r, resp) = row(ui, "endless", "Sonsuz çalma", "Sıra bitince benzer şarkılarla devam eder");
+            switch(ui, r, self.mixes.endless(), accent, "endless");
+            if resp.clicked() {
+                acts.push(PA::Endless);
             }
             let (r, resp) = row(ui, "bp", "Kayıpsız ses seviyesi", "Soloist %100'de kalır, sesi Windows ayarlar (sayısal kayıp olmaz)");
             switch(ui, r, self.settings.bitperfect, accent, "bp");

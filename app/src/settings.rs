@@ -13,6 +13,10 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// real spectrum/VU from WASAPI loopback
     pub visualizer: bool,
+    /// loudness leveling between tracks
+    pub level: bool,
+    /// learn tempo / energy of played tracks
+    pub analyze: bool,
     /// fixed theme colour; None = follow the album cover
     pub accent: Option<[f32; 3]>,
     /// saved colour profiles (name, rgb)
@@ -21,7 +25,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, accent: None, profiles: Vec::new() }
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, accent: None, profiles: Vec::new() }
     }
 }
 
@@ -39,6 +43,8 @@ impl Settings {
             audio_device: v["audio_device"].as_str().filter(|s| !s.is_empty()).map(String::from),
             close_to_tray: v["close_to_tray"].as_bool().unwrap_or(d.close_to_tray),
             visualizer: v["visualizer"].as_bool().unwrap_or(d.visualizer),
+            level: v["level"].as_bool().unwrap_or(d.level),
+            analyze: v["analyze"].as_bool().unwrap_or(d.analyze),
             profiles: v["profiles"]
                 .as_array()
                 .map(|a| {
@@ -61,6 +67,8 @@ impl Settings {
             "audio_device": self.audio_device.clone().unwrap_or_default(),
             "close_to_tray": self.close_to_tray,
             "visualizer": self.visualizer,
+            "level": self.level,
+            "analyze": self.analyze,
             "profiles": self.profiles.iter().map(|(n, c)| json!({"name": n, "c": [c[0], c[1], c[2]]})).collect::<Vec<_>>(),
             "accent": self.accent.map(|a| json!([a[0], a[1], a[2]])).unwrap_or(Value::Null),
         });

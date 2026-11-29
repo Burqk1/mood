@@ -596,6 +596,7 @@ impl App {
     fn home(&mut self, ui: &mut egui::Ui, current: &str) {
         let api = self.api.clone();
         let store = api.store.lock().unwrap();
+        let mixes = self.mixes.clone();
         egui::ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
             let name = store.user_name.split_whitespace().next().unwrap_or("").to_string();
             let hello = if name.is_empty() { greeting().to_string() } else { format!("{}, {name}", greeting()) };
@@ -643,6 +644,11 @@ impl App {
             }
 
             if !store.recent.is_empty() {
+                section(ui, "Senin için karışımlar");
+                let mix_accent = self.accent;
+                if let Some(k) = mixes.draw_home(ui, &mut |ui, url, r, rad| self.img(ui, url, 0, r, rad), mix_accent) {
+                    self.acts.push(Act::Mix(k));
+                }
                 section(ui, "Son çalınanlar");
                 // track cards: one row
                 let w = ui.available_width();

@@ -71,6 +71,9 @@ pub(crate) enum PA {
     Out(Option<String>),
     BitPerfect,
     Visualizer,
+    Level,
+    Analyze,
+    Endless,
     AccentAuto,
     AccentPin,
     AccentPick,
@@ -321,7 +324,7 @@ impl App {
             PA::Fade => {
                 self.settings.fade = !self.settings.fade;
                 self.settings.save();
-                self.api.toast(if self.settings.fade { "Yumuşak geçiş açık".into() } else { "Yumuşak geçiş kapalı".into() });
+                self.api.toast(if self.settings.fade { "Akıllı geçiş açık".into() } else { "Akıllı geçiş kapalı".into() });
             }
             PA::Mix(id, name) => self.api.artist_mix(id, name),
             PA::Out(id) => {
@@ -335,12 +338,12 @@ impl App {
                 let dev = self.settings.audio_device.clone();
                 if !self.settings.bitperfect {
                     // move the level from Soloist (digital attenuation) to Windows
-                    let v = st.volume as f32 / 100.0;
+                    let v = self.dj.user_volume() as f32 / 100.0;
                     let cur = crate::audio::get_volume(dev.as_deref()).unwrap_or(1.0);
                     let target = (v * cur).clamp(0.0, 1.0);
                     crate::audio::set_volume(dev.as_deref(), target);
                     self.sys_vol = target;
-                    self.engine.cmd_with("set_volume", json!({"volume": 100}));
+                    self.dj.set_user_volume(100);
                     self.settings.bitperfect = true;
                     self.api.toast("Soloist %100: ses seviyesi artık Windows'tan ayarlanıyor".into());
                 } else {
@@ -352,6 +355,18 @@ impl App {
             PA::Visualizer => {
                 self.settings.visualizer = !self.settings.visualizer;
                 self.settings.save();
+            }
+            PA::Level => {
+                self.settings.level = !self.settings.level;
+                self.settings.save();
+            }
+            PA::Analyze => {
+                self.settings.analyze = !self.settings.analyze;
+                self.settings.save();
+            }
+            PA::Endless => {
+                let on = !self.mixes.endless();
+                self.mixes.set_endless(on);
             }
             PA::AccentAuto => {
                 self.settings.accent = None;
