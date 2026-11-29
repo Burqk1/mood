@@ -19,10 +19,7 @@ impl App {
         if released {
             if let (Some(v), true) = (self.seek_drag.or(live), dur > 0.0) {
                 let ms = (v as f64 * dur).round();
-                self.engine.cmd_with("seek", json!({"position_ms": ms}));
-                let mut s = self.engine.state.lock().unwrap();
-                s.pos_ms = ms;
-                s.pos_ts = soloist::now_ms();
+                self.seek_to(ms);
             }
             self.seek_drag = None;
         }
@@ -110,9 +107,14 @@ impl App {
         // now playing (left)
         let art = Rect::from_min_size(Pos2::new(bar.left() + 16.0, bar.center().y - 30.0), Vec2::splat(60.0));
         self.bar_art = art;
+        let yt = self.yt_now().is_some();
         if let Some(t) = &st.track {
-            let url = if t.cover_large.is_empty() { t.cover_small.clone() } else { t.cover_large.clone() };
-            self.img(ui, &url, 160, art, 10.0);
+            if yt {
+                self.yt_art(ui, &t.cover_small, art, 10.0);
+            } else {
+                let url = if t.cover_large.is_empty() { t.cover_small.clone() } else { t.cover_large.clone() };
+                self.img(ui, &url, 160, art, 10.0);
+            }
             let t_now = self.t0.elapsed().as_secs_f32();
             if self.levels.active {
                 vu_bands(ui.painter(), Pos2::new(art.right() + 15.0, art.bottom() - 4.0), &self.levels.bands, rgb(self.accent).gamma_multiply(1.2));
@@ -123,6 +125,9 @@ impl App {
             let g = wrapped(ui, &t.name, f_semi(15.0), WHITE, tw, 1);
             let title_w = g.size().x;
             ui.painter().galley(Pos2::new(art.right() + 14.0, art.top() + 4.0), g, WHITE);
+            if yt {
+                crate::yt_ui::yt_badge(ui, Pos2::new(art.right() + 14.0 + title_w + 10.0, art.top() + 14.0), 10.0);
+            }
             match st.current_row.as_ref().filter(|r| r.artists.iter().any(|a| !a.1.is_empty())) {
                 Some(row) => {
                     if let Some(id) = artist_links(ui, Pos2::new(art.right() + 14.0, art.top() + 25.0), &row.artists, f_reg(13.0), dim(), tw, "bar") {
@@ -197,7 +202,8 @@ impl App {
                 "buffering" => "Yükleniyor…",
                 _ => "Hazır",
             };
-            (if st.is_active { Color32::from_rgb(80, 220, 120) } else { dim() }, format!("{} · {}", soloist::device_name(), s))
+            let dev = if self.yt_now().is_some() { "YouTube" } else { soloist::device_name() };
+            (if st.is_active { Color32::from_rgb(80, 220, 120) } else { dim() }, format!("{dev} · {s}"))
         };
         let sp = Pos2::new(rect.left() + 70.0, rect.top() + 36.0);
         ui.painter().circle_filled(sp + Vec2::new(4.0, 0.0), 4.0, dot);
@@ -214,7 +220,10 @@ impl App {
         let lt = self.lyr_t;
         let fade = if lt >= 0.5 { ((lt - 0.5) * 2.0).min(1.0) } else { 1.0 - lt * 2.0 };
         ui.set_opacity(op0 * fade);
-        if lt >= 0.5 {
+        if self.yt_now().is_some() {
+            ui.set_opacity(op0);
+            self.np_youtube(ui, st, rect, art, ca_right, bar);
+        } else if lt >= 0.5 {
             self.full_lyrics(ui, st, art, ca_right, bar);
         } else if let Some(t) = &st.track {
             if !st.context.is_empty() {
@@ -306,10 +315,7 @@ impl App {
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(lr));
                     child.set_clip_rect(lr);
                     if let Some(ms) = lyrics::draw(&mut child, lr, &state, st.position_ms(), self.accent) {
-                        self.engine.cmd_with("seek", json!({"position_ms": ms.round()}));
-                        let mut s = self.engine.state.lock().unwrap();
-                        s.pos_ms = ms.round();
-                        s.pos_ts = soloist::now_ms();
+                        self.seek_to(ms.round());
                     }
                 } else {
                     ui.painter().text(q.center(), Align2::CENTER_CENTER, "Çalan şarkı yok", f_reg(14.0), dim());
@@ -348,6 +354,7 @@ impl App {
                     _ => (t.title.clone(), it.artists.clone()),
                 };
                 match Some(t.image.clone()).filter(|u| !u.is_empty()).or_else(|| meta.as_ref().map(|m| m.image.clone()).filter(|u| !u.is_empty())) {
+                    Some(u) if t.is(crate::source::SourceKind::YouTube) => self.yt_art(ui, &u, art, 7.0),
                     Some(u) => self.img(ui, &u, 96, art, 7.0),
                     None => {
                         ui.painter().rect_filled(art, 7.0, Color32::from_white_alpha(16));
@@ -358,8 +365,10 @@ impl App {
                 let tw = q.right() - 22.0 - tx;
                 let g = wrapped(ui, if name.is_empty() { "Yükleniyor…" } else { &name }, f_semi(14.5), if name.is_empty() { faint() } else { WHITE }, tw, 1);
                 ui.painter().galley(Pos2::new(tx, yy + 3.0), g, WHITE);
-                let g = wrapped(ui, &artists, f_reg(12.5), dim(), tw, 1);
-                ui.painter().galley(Pos2::new(tx, yy + 24.0), g, WHITE);
+                let is_yt = t.is(crate::source::SourceKind::YouTube);
+                let bw = if is_yt { crate::yt_ui::yt_badge(ui, Pos2::new(tx, yy + 32.0), 9.0) + 6.0 } else { 0.0 };
+                let g = wrapped(ui, &artists, f_reg(12.5), dim(), tw - bw, 1);
+                ui.painter().galley(Pos2::new(tx + bw, yy + 24.0), g, WHITE);
                 if it.user {
                     ui.painter().circle_filled(Pos2::new(q.left() + 13.0, art.center().y), 3.0, rgb(self.accent));
                 }

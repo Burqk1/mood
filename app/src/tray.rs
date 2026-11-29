@@ -428,6 +428,13 @@ pub fn hide_window() {
     }
 }
 
+/// Is the main window on screen (not hidden to the tray, not minimized)?
+pub fn window_shown() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let h = main_hwnd();
+    !h.is_null() && unsafe { IsWindowVisible(h) != 0 && IsIconic(h) == 0 }
+}
+
 pub fn show_window() {
     let h = main_hwnd();
     if h.is_null() {

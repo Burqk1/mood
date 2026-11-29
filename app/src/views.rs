@@ -451,7 +451,18 @@ impl App {
         if !gone && (resp.double_clicked() || (resp.clicked() && over_num)) {
             ev = RowEv::Play;
         }
-        let resp = if gone { resp.on_hover_text("Spotify bu şarkıyı kaldırmış ya da burada çalınamıyor") } else { resp };
+        // greyed out: a click looks for it on YouTube (when that is set up)
+        let yt_alt = gone && self.yt_ready();
+        if yt_alt && resp.clicked() {
+            ev = RowEv::Play;
+        }
+        let resp = if yt_alt {
+            resp.on_hover_text("Spotify bu şarkıyı kaldırmış ya da burada çalınamıyor · tıkla: YouTube'da ara")
+        } else if gone {
+            resp.on_hover_text("Spotify bu şarkıyı kaldırmış ya da burada çalınamıyor")
+        } else {
+            resp
+        };
         let artists = t.artists.clone();
         let (uri, album_id, album) = (t.uri.clone(), t.album_id.clone(), t.album.clone());
         resp.context_menu(|ui| {
@@ -605,6 +616,8 @@ impl App {
 
     fn play_row(&mut self, rows: &[TrackRow], i: usize, ctx_uri: Option<&str>) {
         if crate::webapi::is_unplayable(&rows[i].uri) {
+            // greyed out on Spotify: offer a YouTube version (plays only on "Çal")
+            self.acts.push(Act::YtFallback(rows[i].clone()));
             return;
         }
         // starting a specific song plays the list in order from there
@@ -1273,6 +1286,11 @@ impl App {
         }
         if resp.changed() {
             self.search_due = Some(Instant::now() + Duration::from_millis(350));
+            self.yt_search_typed(false);
+        }
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            self.search_due = Some(Instant::now());
+            self.yt_search_typed(true);
         }
         ui.add_space(14.0);
 
@@ -1299,7 +1317,9 @@ impl App {
             ui.add_space(10.0);
         }
         let Some((q, res)) = store.search.clone() else {
+            drop(store);
             ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));
+            self.yt_search_section(ui, current);
             return;
         };
         let liked_s: std::collections::HashSet<String> = res.tracks.iter().filter(|t| store.liked_set.contains(&t.uri)).map(|t| t.uri.clone()).collect();
@@ -1335,6 +1355,7 @@ impl App {
             if res.tracks.is_empty() && res.artists.is_empty() && res.albums.is_empty() && res.playlists.is_empty() {
                 ui.label(egui::RichText::new(format!("“{q}” için sonuç yok")).font(f_reg(15.0)).color(dim()));
             }
+            self.yt_search_section(ui, current);
             ui.add_space(30.0);
         });
     }
