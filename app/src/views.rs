@@ -733,7 +733,7 @@ impl App {
 
     /// Grid of playlist/album/artist cards.
     /// `uid` is passed in: callers often hold the store lock (re-locking deadlocks).
-    fn card_grid(&mut self, ui: &mut egui::Ui, salt: &str, cards: &[Card], max: usize, uid: &str) {
+    pub(crate) fn card_grid(&mut self, ui: &mut egui::Ui, salt: &str, cards: &[Card], max: usize, uid: &str) {
         let w = ui.available_width();
         let gap = 18.0;
         let cols = ((w + gap) / (190.0 + gap)).floor().max(1.0) as usize;
@@ -970,6 +970,7 @@ impl App {
                     }
                 }
             }
+            self.new_releases_section(ui, &uid);
             if !store.top_artists.is_empty() {
                 section(ui, "En çok dinlediğin sanatçılar");
                 let a = store.top_artists.clone();

@@ -23,6 +23,7 @@ mod theme;
 mod widgets;
 mod mixes;
 mod genre_mix;
+mod new_releases;
 mod podcasts;
 mod router;
 mod settings;
@@ -234,6 +235,8 @@ pub struct App {
     np_layout_art: Rect,
     mixes: Arc<mixes::Mixes>,
     genre: genre_mix::GenreMix,
+    /// "Yeni çıkanlar" from followed artists
+    new_rel: new_releases::NewReleases,
     mixes_started: bool,
     /// liked page: show the "added" column; mood chip filter
     show_added: bool,
@@ -409,6 +412,7 @@ impl App {
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), router, cc.egui_ctx.clone())),
             mixes_started: false,
             genre: genre_mix::GenreMix::new(api_for_pods.clone(), cc.egui_ctx.clone()),
+            new_rel: new_releases::NewReleases::new(api_for_pods.clone(), cc.egui_ctx.clone()),
             show_added: false,
             liked_chip: 0,
             feats: (Instant::now() - Duration::from_secs(3600), std::collections::HashMap::new()),
@@ -793,6 +797,7 @@ impl eframe::App for App {
             self.mixes.prefetch();
         }
         self.mixes.tick_endless(&real, &self.router);
+        self.new_rel.tick();
         let viz = self.settings.visualizer && self.live && !self.mini;
         self.dj.set_options(self.settings.fade, self.settings.level, self.settings.analyze, viz);
         dj::set_crossfade(self.settings.xfade);
