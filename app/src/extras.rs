@@ -88,10 +88,38 @@ impl App {
         }
     }
 
+    /// The palette lives on egui's Foreground layer: page content (cards,
+    /// text) is drawn by egui after the glass shader, so an in-page panel
+    /// would be painted over by it. Here the panel covers the page with a
+    /// dark frosted surface and keeps the glass rim.
     pub(crate) fn draw_palette(&mut self, ui: &mut egui::Ui, panel: Rect, items: &[PalItem]) {
         let ctx = ui.ctx().clone();
-        // dim everything behind
-        ui.painter().rect_filled(ui.max_rect(), 0.0, Color32::from_black_alpha(70));
+        let screen = ui.max_rect();
+        egui::Area::new(egui::Id::new("palette-layer"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(&ctx, |ui| {
+                ui.set_min_size(screen.size());
+                self.draw_palette_inner(ui, screen, panel, items);
+            });
+    }
+
+    fn draw_palette_inner(&mut self, ui: &mut egui::Ui, screen: Rect, panel: Rect, items: &[PalItem]) {
+        let ctx = ui.ctx().clone();
+        // dim the page behind
+        ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(120));
+        // frosted surface tinted by the album accent, with a soft shadow and glass rim
+        let a = self.accent;
+        let tint = Color32::from_rgba_unmultiplied((18.0 + a[0] * 22.0) as u8, (16.0 + a[1] * 18.0) as u8, (24.0 + a[2] * 26.0) as u8, 238);
+        for k in 1..=6 {
+            let k = k as f32;
+            ui.painter().rect_filled(panel.expand(k * 3.0).translate(Vec2::new(0.0, 8.0)), 24.0 + k * 3.0, Color32::from_black_alpha((26.0 - k * 4.0).max(2.0) as u8));
+        }
+        ui.painter().rect_filled(panel, 24.0, tint);
+        ui.painter().rect_stroke(panel, 24.0, egui::Stroke::new(1.0, Color32::from_white_alpha(38)), egui::StrokeKind::Inside);
+        let hl = Rect::from_min_max(panel.min + Vec2::new(22.0, 1.0), Pos2::new(panel.right() - 22.0, panel.top() + 2.0));
+        ui.painter().rect_filled(hl, 1.0, Color32::from_white_alpha(60));
         let input = Rect::from_min_max(panel.min + Vec2::new(52.0, 18.0), Pos2::new(panel.right() - 70.0, panel.top() + 48.0));
         ui.painter().text(Pos2::new(panel.left() + 28.0, panel.top() + 33.0), Align2::CENTER_CENTER, I_SEARCH, f_icon(16.0), dim());
         ui.painter().text(Pos2::new(panel.right() - 24.0, panel.top() + 33.0), Align2::RIGHT_CENTER, "Esc", f_semi(12.0), faint());
