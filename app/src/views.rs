@@ -617,7 +617,7 @@ impl App {
     fn play_row(&mut self, rows: &[TrackRow], i: usize, ctx_uri: Option<&str>) {
         if crate::webapi::is_unplayable(&rows[i].uri) {
             // greyed out on Spotify: offer a YouTube version (plays only on "Çal")
-            self.yt_fallback(&rows[i]);
+            self.acts.push(Act::YtFallback(rows[i].clone()));
             return;
         }
         // starting a specific song plays the list in order from there

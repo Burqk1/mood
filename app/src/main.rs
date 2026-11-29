@@ -114,6 +114,8 @@ pub enum Act {
     CopyInto(Kind, String, String, String),
     SetPublic(String, bool),
     Pin(String),
+    /// look an unplayable Spotify track up on YouTube (needs the store unlocked)
+    YtFallback(webapi::TrackRow),
 }
 
 pub struct App {
@@ -481,6 +483,7 @@ impl App {
                     });
                 }
                 Act::CopyInto(kind, src, dst, name) => self.api.copy_into(kind, src, dst, name),
+                Act::YtFallback(row) => self.yt_fallback(&row),
                 Act::SetPublic(id, on) => self.api.set_public(id, on),
                 Act::Pin(id) => {
                     if let Some(i) = self.settings.pinned.iter().position(|p| *p == id) {

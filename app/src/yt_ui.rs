@@ -433,7 +433,11 @@ impl App {
         if !self.yt.alive() {
             return;
         }
-        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        let (minimized, pressed) = ctx.input(|i| (i.viewport().minimized.unwrap_or(false), i.pointer.any_pressed()));
+        if pressed {
+            // a click into the player took keyboard focus; a click in Mood gives it back
+            self.yt.focus_parent();
+        }
         let covered = |r: Rect| self.dialog.is_some() || self.palette.open || (self.pop.is_some() && self.pop_rect.intersects(r));
         match slot {
             Some(r) if !minimized && !covered(r) => {
@@ -714,23 +718,26 @@ impl App {
         let (slot, api, ctx) = (self.ytd.fallback.clone(), self.api.clone(), self.ctx.clone());
         std::thread::spawn(move || {
             let res = src.search_videos(&q, 8, true);
-            let mut f = slot.lock().unwrap();
-            if f.busy != target.id.id {
-                return;
-            }
-            f.busy.clear();
-            match res {
-                Ok(vids) => {
-                    let vids: Vec<YtVideo> = vids.into_iter().filter(|v| v.embeddable).collect();
-                    // the videos' own candidates keep the channel ("- Topic" bonus)
-                    let cands: Vec<matcher::Candidate> = vids.iter().map(YtVideo::candidate).collect();
-                    match matcher::best_match(&matcher::Candidate::from_track(&target), &cands) {
-                        Some((i, _)) if i < vids.len() => {
-                            f.offer = Some((vids[i].to_track(), target.title.clone(), Instant::now()));
-                        }
-                        _ => api.toast("YouTube'da eşleşen bir sürüm bulunamadı".into()),
-                    }
+            let found = res.map(|vids| {
+                let vids: Vec<YtVideo> = vids.into_iter().filter(|v| v.embeddable).collect();
+                // the videos' own candidates keep the channel ("- Topic" bonus)
+                let cands: Vec<matcher::Candidate> = vids.iter().map(YtVideo::candidate).collect();
+                matcher::best_match(&matcher::Candidate::from_track(&target), &cands).and_then(|(i, _)| vids.get(i).map(YtVideo::to_track))
+            });
+            {
+                let mut f = slot.lock().unwrap();
+                if f.busy != target.id.id {
+                    return;
                 }
+                f.busy.clear();
+                if let Ok(Some(t)) = &found {
+                    f.offer = Some((t.clone(), target.title.clone(), Instant::now()));
+                }
+            }
+            // (toast takes the store lock: never while holding ours)
+            match found {
+                Ok(Some(_)) => {}
+                Ok(None) => api.toast("YouTube'da eşleşen bir sürüm bulunamadı".into()),
                 Err(e) => api.toast(e),
             }
             ctx.request_repaint();
