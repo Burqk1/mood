@@ -111,7 +111,7 @@ impl App {
         ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(120));
         // frosted surface tinted by the album accent, with a soft shadow and glass rim
         let a = self.accent;
-        let tint = Color32::from_rgba_unmultiplied((18.0 + a[0] * 22.0) as u8, (16.0 + a[1] * 18.0) as u8, (24.0 + a[2] * 26.0) as u8, 238);
+        let tint = crate::panel_tint(a, 245);
         for k in 1..=6 {
             let k = k as f32;
             ui.painter().rect_filled(panel.expand(k * 3.0).translate(Vec2::new(0.0, 8.0)), 24.0 + k * 3.0, Color32::from_black_alpha((26.0 - k * 4.0).max(2.0) as u8));

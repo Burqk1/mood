@@ -505,6 +505,14 @@ pub fn icon_btn(ui: &mut egui::Ui, id: &str, c: Pos2, r: f32, glyph: &str, size:
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
+/// One neutral surface colour for every floating panel (menus, popups,
+/// dialogs, palette): grey for monochrome covers, a light album tint otherwise.
+pub fn panel_tint(a: [f32; 3], alpha: u8) -> Color32 {
+    let l = 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2];
+    let ch = |c: f32| (30.0 + (c - l) * 34.0 + l * 14.0).clamp(18.0, 70.0) as u8;
+    Color32::from_rgba_unmultiplied(ch(a[0]), ch(a[1]), ch(a[2]), alpha)
+}
+
 /// Menu row text: icon glyph + label.
 pub fn mi_text(icon: &str, label: &str) -> egui::text::LayoutJob {
     let mut j = egui::text::LayoutJob::default();
@@ -1167,7 +1175,7 @@ impl eframe::App for App {
         if (0..3).any(|i| (self.accent[i] - self.menu_accent[i]).abs() > 0.02) {
             self.menu_accent = self.accent;
             let a = self.accent;
-            let fill = Color32::from_rgb((36.0 + a[0] * 26.0) as u8, (34.0 + a[1] * 22.0) as u8, (44.0 + a[2] * 28.0) as u8);
+            let fill = panel_tint(a, 255);
             let hover = Color32::from_rgba_unmultiplied((a[0] * 255.0) as u8, (a[1] * 255.0) as u8, (a[2] * 255.0) as u8, 70);
             ctx.all_styles_mut(|s| {
                 s.visuals.window_fill = fill;

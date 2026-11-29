@@ -103,7 +103,7 @@ pub fn open_uri(uri: &str) {
 
 fn glass_panel(ui: &egui::Ui, panel: Rect, accent: [f32; 3]) {
     let a = accent;
-    let tint = Color32::from_rgba_unmultiplied((20.0 + a[0] * 20.0) as u8, (18.0 + a[1] * 16.0) as u8, (26.0 + a[2] * 24.0) as u8, 246);
+    let tint = crate::panel_tint(a, 250);
     for k in 1..=5 {
         let k = k as f32;
         ui.painter().rect_filled(panel.expand(k * 3.0).translate(Vec2::new(0.0, 6.0)), 18.0 + k * 3.0, Color32::from_black_alpha((24.0 - k * 4.0).max(2.0) as u8));
