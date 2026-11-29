@@ -1,6 +1,6 @@
 [package]
 name = "muzik-setup"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "Per-user installer for Mood"
 license = "GPL-3.0-or-later"
