@@ -175,6 +175,9 @@ pub struct App {
     titlebar_done: bool,
     titlebar_tries: u32,
     soloist_days: Arc<Mutex<Option<i64>>>,
+    /// tracks seen per playlist context (Web API hides other people's playlists)
+    seen: std::collections::HashMap<String, Vec<webapi::TrackRow>>,
+    seen_dirty: Option<Instant>,
 }
 
 impl App {
@@ -209,6 +212,8 @@ impl App {
             ctx: cc.egui_ctx.clone(),
             titlebar_done: false,
             titlebar_tries: 0,
+            seen: views::load_seen(),
+            seen_dirty: None,
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -682,6 +687,8 @@ impl eframe::App for App {
         if palette_esc {
             self.palette = extras::Palette::default();
         }
+        self.collect_seen(&st);
+
         // keyboard (only when no text field has focus)
         if !ctx.egui_wants_keyboard_input() && !palette_esc && !self.palette.open {
             if ctx.input(|i| i.key_pressed(Key::Space)) {

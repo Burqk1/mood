@@ -8,6 +8,44 @@ use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Vec2};
 
 const ROW_H: f32 = 56.0;
 
+fn seen_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("muzik").join("seen_playlists.json")
+}
+
+fn row_json(r: &TrackRow) -> serde_json::Value {
+    serde_json::json!({"uri": r.uri, "name": r.name, "artists": r.artists, "album": r.album, "album_id": r.album_id, "image": r.image, "image_large": r.image_large, "duration_ms": r.duration_ms})
+}
+
+/// Rows remembered per playlist URI (from Soloist while it plays them).
+pub fn load_seen() -> std::collections::HashMap<String, Vec<TrackRow>> {
+    let mut out = std::collections::HashMap::new();
+    let Ok(text) = std::fs::read_to_string(seen_path()) else { return out };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return out };
+    if let Some(o) = v.as_object() {
+        for (k, list) in o {
+            let rows = list
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .map(|r| TrackRow {
+                            uri: r["uri"].as_str().unwrap_or("").into(),
+                            name: r["name"].as_str().unwrap_or("").into(),
+                            artists: r["artists"].as_array().map(|x| x.iter().map(|p| (p[0].as_str().unwrap_or("").into(), p[1].as_str().unwrap_or("").into())).collect()).unwrap_or_default(),
+                            album: r["album"].as_str().unwrap_or("").into(),
+                            album_id: r["album_id"].as_str().unwrap_or("").into(),
+                            image: r["image"].as_str().unwrap_or("").into(),
+                            image_large: r["image_large"].as_str().unwrap_or("").into(),
+                            duration_ms: r["duration_ms"].as_u64().unwrap_or(0),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.insert(k.clone(), rows);
+        }
+    }
+    out
+}
+
 fn local_hour() -> u16 {
     let mut st = unsafe { std::mem::zeroed::<windows_sys::Win32::Foundation::SYSTEMTIME>() };
     unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut st) };
@@ -35,6 +73,34 @@ enum RowEv {
 }
 
 impl App {
+    /// Remember the tracks Soloist reports for the playing playlist, so pages
+    /// the Web API hides (other people's playlists) still get a track list.
+    pub(crate) fn collect_seen(&mut self, st: &soloist::State) {
+        if st.context_uri.starts_with("spotify:playlist:") {
+            let list = self.seen.entry(st.context_uri.clone()).or_default();
+            let mut changed = false;
+            let rows = st.current_row.iter().chain(st.upcoming.iter().filter(|q| q.source == "context").filter_map(|q| q.row.as_ref()));
+            for r in rows {
+                if !list.iter().any(|x| x.uri == r.uri) {
+                    list.push(r.clone());
+                    changed = true;
+                }
+            }
+            if changed && self.seen_dirty.is_none() {
+                self.seen_dirty = Some(Instant::now());
+            }
+        }
+        if self.seen_dirty.is_some_and(|t| t.elapsed() > Duration::from_secs(3)) {
+            self.seen_dirty = None;
+            let obj: serde_json::Map<String, serde_json::Value> = self.seen.iter().map(|(k, v)| (k.clone(), serde_json::Value::Array(v.iter().map(row_json).collect()))).collect();
+            let p = seen_path();
+            if let Some(d) = p.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(p, serde_json::Value::Object(obj).to_string());
+        }
+    }
+
     pub(crate) fn page(&mut self, ui: &mut egui::Ui, st: &soloist::State, main: Rect) {
         // back button
         if !self.back.is_empty() && self.view != View::Home {
@@ -475,7 +541,7 @@ impl App {
             self.engine.cmd_with("set_shuffle", json!({"enabled": true}));
             self.acts.push(Act::PlayCtx(page.uri.clone(), None));
         }
-        if !page.note.is_empty() {
+        if !page.note.is_empty() && !(kind == Kind::Playlist && page.tracks.is_empty()) {
             let g = wrapped(ui, &page.note, f_reg(14.0), Color32::from_rgb(255, 190, 150), ui.available_width(), 3);
             let (r, _) = ui.allocate_exact_size(g.size() + Vec2::new(0.0, 12.0), Sense::hover());
             ui.painter().galley(r.min, g, WHITE);
@@ -492,7 +558,22 @@ impl App {
             }
             _ => {
                 let uri = page.uri.clone();
-                self.track_table(ui, &key, &page.tracks, Some(&uri), current);
+                if page.tracks.is_empty() && kind == Kind::Playlist {
+                    // hidden by the Web API: show what Soloist has reported while it played
+                    let seen = self.seen.get(&uri).cloned().unwrap_or_default();
+                    drop(store);
+                    let msg = if seen.is_empty() {
+                        "Bu listeyi çaldığında şarkıları burada görünmeye başlar. Tamamı için: liste sahibi seni ortak çalışan yapabilir ya da Spotify'da şarkıları kendi listene kopyalayabilirsin.".to_string()
+                    } else {
+                        format!("Çalınırken görülen {} şarkı (liste dinlendikçe tamamlanır)", seen.len())
+                    };
+                    let g = wrapped(ui, &msg, f_reg(13.0), dim(), ui.available_width(), 3);
+                    let (r, _) = ui.allocate_exact_size(g.size() + Vec2::new(0.0, 10.0), Sense::hover());
+                    ui.painter().galley(r.min, g, WHITE);
+                    self.track_table(ui, &key, &seen, Some(&uri), current);
+                } else {
+                    self.track_table(ui, &key, &page.tracks, Some(&uri), current);
+                }
             }
         }
     }

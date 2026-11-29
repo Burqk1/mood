@@ -31,6 +31,7 @@ pub struct QueueItem {
     pub name: String,
     pub artists: String,
     pub source: String,
+    pub row: Option<crate::webapi::TrackRow>,
 }
 
 #[derive(Clone, Default)]
@@ -41,6 +42,10 @@ pub struct State {
     pub status: String,
     pub track: Option<Track>,
     pub context: String,
+    /// spotify:playlist:… etc. of what is playing
+    pub context_uri: String,
+    /// current track as a table row (for playlists the Web API hides)
+    pub current_row: Option<crate::webapi::TrackRow>,
     pub pos_ms: f64,
     pub pos_ts: f64,
     pub speed: f64,
@@ -166,7 +171,7 @@ fn run(state: Arc<Mutex<State>>, rx: Receiver<Value>, ctx: egui::Context) {
                     s.connected = true;
                     s.note.clear();
                 }
-                let _ = ws.send(Message::Text(json!({"type":"command","command":"get_queue","limit":20}).to_string().into()));
+                let _ = ws.send(Message::Text(json!({"type":"command","command":"get_queue","limit":100}).to_string().into()));
                 ctx.request_repaint();
                 session(&mut ws, &state, &rx, &ctx);
                 state.lock().unwrap().connected = false;
@@ -218,6 +223,9 @@ fn session(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, state: &Arc<Mutex<Stat
                             _ => false,
                         }
                     };
+                    if matches!(v["type"].as_str(), Some("track_changed" | "context_changed")) {
+                        let _ = ws.send(Message::Text(json!({"type":"command","command":"get_queue","limit":100}).to_string().into()));
+                    }
                     if send_play {
                         let _ = ws.send(Message::Text(json!({"type":"command","command":"play"}).to_string().into()));
                     }
@@ -253,6 +261,32 @@ fn cover_of(e: &Value, sizes: &[&str]) -> String {
         }
     }
     String::new()
+}
+
+fn id_of(uri: &str) -> String {
+    uri.rsplit(':').next().unwrap_or("").to_string()
+}
+
+/// Soloist entity -> the same row type the Web API pages use.
+pub fn row_of(e: &Value) -> Option<crate::webapi::TrackRow> {
+    let uri = e["uri"].as_str()?;
+    if !uri.starts_with("spotify:track:") && !uri.starts_with("spotify:episode:") {
+        return None;
+    }
+    let parent = &e["decorations"]["parent"]["entity"];
+    Some(crate::webapi::TrackRow {
+        uri: uri.to_string(),
+        name: name_of(e),
+        artists: e["decorations"]["creators"]
+            .as_array()
+            .map(|a| a.iter().map(|c| (name_of(&c["entity"]), id_of(c["entity"]["uri"].as_str().unwrap_or("")))).collect())
+            .unwrap_or_default(),
+        album: name_of(parent),
+        album_id: id_of(parent["uri"].as_str().unwrap_or("")),
+        image: cover_of(e, &["small", "default"]),
+        image_large: cover_of(e, &["default", "large", "xlarge"]),
+        duration_ms: e["decorations"]["playback"]["duration_ms"].as_f64().unwrap_or(0.0) as u64,
+    })
 }
 
 fn track_of(e: &Value) -> Option<Track> {
@@ -297,7 +331,9 @@ fn apply(s: &mut State, v: &Value) {
         "playback_state" => {
             s.status = v["status"].as_str().unwrap_or("idle").to_string();
             s.track = track_of(&v["item"]);
+            s.current_row = row_of(&v["item"]);
             s.context = name_of(&v["context"]);
+            s.context_uri = v["context"]["uri"].as_str().unwrap_or("").to_string();
             apply_position(s, &v["position"]);
             if let Some(vol) = v["volume"].as_u64() {
                 s.volume = vol.min(100) as u8;
@@ -305,7 +341,10 @@ fn apply(s: &mut State, v: &Value) {
             s.is_active = v["is_active"].as_bool().unwrap_or(s.is_active);
             apply_options(s, &v["options"]);
         }
-        "track_changed" => s.track = track_of(&v["item"]),
+        "track_changed" => {
+            s.track = track_of(&v["item"]);
+            s.current_row = row_of(&v["item"]);
+        }
         "playback_changed" => {
             if let Some(st) = v["status"].as_str() {
                 s.status = st.to_string();
@@ -317,7 +356,10 @@ fn apply(s: &mut State, v: &Value) {
             }
         }
         "device_changed" => s.is_active = v["is_active"].as_bool().unwrap_or(s.is_active),
-        "context_changed" => s.context = name_of(&v["context"]),
+        "context_changed" => {
+            s.context = name_of(&v["context"]);
+            s.context_uri = v["context"]["uri"].as_str().unwrap_or("").to_string();
+        }
         "options_changed" => apply_options(s, &v["options"]),
         "position_sync" => apply_position(s, &v["position"]),
         "queue_changed" => {
@@ -329,6 +371,7 @@ fn apply(s: &mut State, v: &Value) {
                             name: name_of(&q["item"]),
                             artists: artists_of(&q["item"]),
                             source: q["source"].as_str().unwrap_or("").to_string(),
+                            row: row_of(&q["item"]),
                         })
                         .collect()
                 })
