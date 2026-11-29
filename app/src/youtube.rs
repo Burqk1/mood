@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(api_error(400, &b), "YouTube API anahtarı geçersiz.");
         let b: Value = serde_json::from_str(r#"{"error":{"errors":[{"reason":"accessNotConfigured"}]}}"#).unwrap();
         assert!(api_error(403, &b).contains("açık değil"));
-        let key = "AIzaSyA-abcdefghijklmnopqrstuvwxyz01234";
+        let key = concat!("AIza", "FAKE_TEST_KEY_000000000000000000000");
         assert_eq!(redact(&format!("https://x/?key={key}: dns"), key), "https://x/?key=***: dns");
         assert!(looks_like_key(key));
         assert!(!looks_like_key("spak_123"));
