@@ -410,7 +410,10 @@ impl Api {
 
     pub(crate) fn call(&self, method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
         let full = if url.starts_with("http") { url.to_string() } else { format!("{API}{url}") };
-        for _ in 0..3 {
+        // network hiccups (DPI tools, Wi-Fi) are retried; POST is not, a
+        // repeated POST could add a track twice
+        let tries = if method == "POST" { 3 } else { 6 };
+        for attempt in 0..tries {
             let tok = self.access()?;
             let req = ureq::request(method, &full).timeout(Duration::from_secs(20)).set("Authorization", &format!("Bearer {tok}"));
             let res = match &body {
@@ -441,7 +444,13 @@ impl Api {
                         _ => format!("Spotify hatası {code}: {msg}"),
                     });
                 }
-                Err(e) => return Err(e.to_string()),
+                Err(e) => {
+                    if method == "POST" || attempt + 1 >= tries {
+                        log(&format!("net error {method} {url}: {e}"));
+                        return Err(format!("Bağlantı hatası: {e}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(250 * (attempt as u64 + 1)));
+                }
             }
         }
         Err("Spotify yanıt vermedi".into())
