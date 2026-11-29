@@ -349,8 +349,33 @@ pub fn dark_titlebar() -> bool {
         DwmSetWindowAttribute(h, 33, &round as *const i32 as *const _, 4); // DWMWA_WINDOW_CORNER_PREFERENCE
         let m = windows_sys::Win32::UI::Controls::MARGINS { cxLeftWidth: 1, cxRightWidth: 1, cyTopHeight: 1, cyBottomHeight: 1 };
         windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(h, &m);
+        set_native_icons(h);
     }
     true
+}
+
+/// The taskbar/Alt-Tab use the window's own icons, which winit builds from a
+/// single 64 px bitmap and Windows then rescales (blurry). Load the exact sizes
+/// for the current DPI from the exe's multi-size icon resource instead.
+unsafe fn set_native_icons(h: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{LoadImageW, SendMessageW, GetSystemMetrics, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, WM_SETICON, ICON_BIG, ICON_SMALL};
+    unsafe {
+        let inst = GetModuleHandleW(std::ptr::null());
+        let dpi = windows_sys::Win32::UI::HiDpi::GetDpiForWindow(h).max(96);
+        let m = |i| windows_sys::Win32::UI::HiDpi::GetSystemMetricsForDpi(i, dpi);
+        let big = m(SM_CXICON).max(GetSystemMetrics(SM_CXICON)).max(32);
+        let small = m(SM_CXSMICON).max(16);
+        let id = 1usize as *const u16; // MAKEINTRESOURCE(1): winresource's application icon
+        let hb = LoadImageW(inst, id, IMAGE_ICON, big, big, LR_DEFAULTCOLOR);
+        let hs = LoadImageW(inst, id, IMAGE_ICON, small, small, LR_DEFAULTCOLOR);
+        if !hb.is_null() {
+            SendMessageW(h, WM_SETICON, ICON_BIG as usize, hb as isize);
+        }
+        if !hs.is_null() {
+            SendMessageW(h, WM_SETICON, ICON_SMALL as usize, hs as isize);
+        }
+    }
 }
 
 /// 64x64 app icon: accent disc with a vinyl groove and a light centre.

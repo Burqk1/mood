@@ -795,7 +795,7 @@ impl App {
                     let r = Rect::from_min_size(row.min + Vec2::new(i as f32 * (cw + gap), 0.0), Vec2::new(cw, cw + 60.0));
                     let resp = ui.interact(r, ui.make_persistent_id(("recent", i)), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(r.expand(8.0), 14.0, Color32::from_white_alpha(16));
+                        ui.painter().rect_filled(r.expand2(Vec2::new(0.0, 4.0)), 8.0, Color32::from_white_alpha(14));
                     }
                     let art = Rect::from_min_size(r.min, Vec2::splat(cw));
                     let url = if t.image_large.is_empty() { t.image.clone() } else { t.image_large.clone() };
