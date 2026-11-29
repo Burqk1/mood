@@ -8,6 +8,7 @@ mod audio;
 mod cover;
 mod discord;
 mod dj;
+mod dj_plan;
 mod extras;
 mod glass;
 mod images;
