@@ -149,6 +149,9 @@ impl App {
                 if icon_btn(ui, "bar-heart", hp, 15.0, if liked { I_HEART } else { menus::I_HEART_OUT }, 15.0, if liked { rgb(self.accent) } else { dim() }) {
                     self.acts.push(Act::Like(row, !liked));
                 }
+            } else if yt {
+                // YouTube: liked in Mood (right of the "YouTube" badge)
+                self.yt_heart(ui, "bar-heart-yt", Pos2::new(art.right() + 14.0 + title_w + 92.0, art.top() + 14.0), 15.0, dim());
             }
         } else {
             ui.painter().rect_filled(art, 10.0, Color32::from_white_alpha(14));

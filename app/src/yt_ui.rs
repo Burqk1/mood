@@ -663,7 +663,8 @@ impl App {
 
         let mut y = text_top;
         if text_bottom - y >= 44.0 {
-            yt_badge(ui, Pos2::new(tx, y + 10.0), 11.0);
+            let bw = yt_badge(ui, Pos2::new(tx, y + 10.0), 11.0);
+            self.yt_heart(ui, "np-heart-yt", Pos2::new(tx + bw + 22.0, y + 10.0), 15.0, WHITE);
             y += 30.0;
             let room = text_bottom - y;
             let (size, rows) = if large { (26.0, 1) } else if room > 180.0 { (46.0, 2) } else if room > 120.0 { (34.0, 2) } else { (28.0, 1) };
@@ -951,6 +952,19 @@ impl App {
             if ok && mi(ui, I_LIST, "Sıraya ekle") {
                 queue = true;
                 ui.close();
+            }
+            if ok {
+                // Mood likes and lists (Spotify ones cannot hold videos)
+                let t = v.to_track();
+                let liked = crate::local_lists::is_liked(&t.id);
+                if mi(ui, if liked { I_HEART } else { menus::I_HEART_OUT }, if liked { "Beğenilenlerden çıkar" } else { "Beğenilenlere ekle" }) {
+                    self.acts.push(Act::Like(crate::local_lists::row_of(&t), !liked));
+                    ui.close();
+                }
+                ui.menu_button(mi_text(menus::I_ADD, "Listeye ekle"), |ui| {
+                    menu_style(ui);
+                    crate::mood_ui::list_menu(ui, std::slice::from_ref(&t), &mut self.acts);
+                });
             }
             if mi(ui, menus::I_LINK, "Bağlantıyı kopyala") {
                 self.acts.push(Act::Copy(link.clone()));

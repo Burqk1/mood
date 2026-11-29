@@ -38,6 +38,8 @@ mod webapi;
 mod youtube;
 mod yt_ui;
 mod history;
+mod local_lists;
+mod mood_ui;
 mod ytplayer;
 
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Sense, Vec2};
@@ -92,6 +94,8 @@ pub enum View {
     Settings,
     Profile,
     Recent,
+    /// Mood's own list (local_lists id)
+    Mood(String),
 }
 
 /// Work collected while drawing (the store lock is held then) and run after.
@@ -118,6 +122,8 @@ pub enum Act {
     Pin(String),
     /// look an unplayable Spotify track up on YouTube (needs the store unlocked)
     YtFallback(webapi::TrackRow),
+    /// Mood lists / mixed playback (handled in mood_ui.rs)
+    Mood(mood_ui::MoodAct),
 }
 
 pub struct App {
@@ -439,6 +445,7 @@ impl App {
 
     fn run_acts(&mut self) {
         for a in std::mem::take(&mut self.acts) {
+            let Some(a) = self.mood_intercept(a) else { continue };
             match a {
                 Act::Go(v) => self.go(v),
                 Act::PlayCtx(c, o) => self.router.play_context(c, o),
@@ -488,6 +495,7 @@ impl App {
                 }
                 Act::CopyInto(kind, src, dst, name) => self.api.copy_into(kind, src, dst, name),
                 Act::YtFallback(row) => self.yt_fallback(&row),
+                Act::Mood(_) => {}
                 Act::SetPublic(id, on) => self.api.set_public(id, on),
                 Act::Pin(id) => {
                     if let Some(i) = self.settings.pinned.iter().position(|p| *p == id) {
@@ -802,6 +810,9 @@ impl eframe::App for App {
             if let Some(row) = st.current_row.clone() {
                 let liked = self.api.store.lock().unwrap().liked_set.contains(&row.uri);
                 self.acts.push(Act::Like(row, !liked));
+            } else if let Some(t) = self.yt_now() {
+                let liked = local_lists::is_liked(&t.id);
+                self.acts.push(Act::Like(local_lists::row_of(&t), !liked));
             }
         }
         if !ctx.egui_wants_keyboard_input() && !palette_esc && !self.palette.open && !modal {

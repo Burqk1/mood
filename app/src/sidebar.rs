@@ -110,7 +110,7 @@ impl App {
         }
         let list = Rect::from_min_max(Pos2::new(side.left() + 8.0, y), Pos2::new(side.right() - 8.0, list_bottom));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
-        let liked_n = store.liked_total;
+        let liked_n = store.liked_total + crate::local_lists::like_rows().len();
         let uid = store.user_id.clone();
         let mut playlists = store.playlists.clone();
         drop(store);
@@ -135,6 +135,7 @@ impl App {
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.acts.push(Act::Go(View::Liked));
             }
+            self.sidebar_mood_lists(ui, w);
             for pl in &playlists {
                 let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 54.0), Sense::click());
                 if !ui.is_rect_visible(r) {

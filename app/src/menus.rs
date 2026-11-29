@@ -33,6 +33,8 @@ pub enum Pop {
 #[derive(Clone)]
 pub enum Dialog {
     Create(String, bool),
+    /// new Mood list (name, focused, songs to put in it)
+    CreateMood(String, bool, Vec<crate::source::Track>),
     Rename(String, String, bool),
     /// (id, name, description, focused)
     Details(String, String, String, bool),
@@ -237,6 +239,10 @@ impl App {
                     v.push(head("SANATÇI"));
                     v.push(item(crate::I_SHUFFLE, "Sanatçı karışımı", PA::Genre(Req::Artist(seed.clone()))));
                 }
+            }
+            Pop::Playlist(_, id, name) if id.starts_with(crate::mood_ui::MOOD_PREFIX) => {
+                v.push(item(I_EDIT, "Yeniden adlandır", PA::Rename(id.clone(), name.clone())));
+                v.push(item(I_DELETE, "Listeyi sil", PA::Delete(id.clone(), name.clone())));
             }
             Pop::Playlist(_, id, name) => {
                 v.push(item(I_EDIT, "Yeniden adlandır", PA::Rename(id.clone(), name.clone())));
@@ -585,6 +591,7 @@ impl App {
         let height = match d {
             Dialog::Color(..) => 440.0,
             Dialog::Discord(..) | Dialog::Details(..) => 250.0,
+            Dialog::Create(..) | Dialog::CreateMood(..) => 240.0,
             _ => 196.0,
         };
         let panel = Rect::from_center_size(screen.center() - Vec2::new(0.0, 30.0), Vec2::new(460.0, height));
@@ -605,6 +612,7 @@ impl App {
             glass_panel(ui, panel, accent);
             let (title, primary, danger) = match &d {
                 Dialog::Create(..) => ("Yeni çalma listesi", "Oluştur", false),
+                Dialog::CreateMood(..) => ("Yeni Mood listesi", "Oluştur", false),
                 Dialog::Rename(..) => ("Listeyi yeniden adlandır", "Kaydet", false),
                 Dialog::Details(..) => ("Ayrıntıları düzenle", "Kaydet", false),
                 Dialog::Delete(..) => ("Liste silinsin mi?", "Sil", true),
@@ -749,7 +757,7 @@ impl App {
                         done = Some(true);
                     }
                 }
-                Dialog::Create(text, focused) | Dialog::Rename(_, text, focused) => {
+                Dialog::Create(text, focused) | Dialog::CreateMood(text, focused, _) | Dialog::Rename(_, text, focused) => {
                     ui.painter().rect_filled(field, 12.0, Color32::from_white_alpha(24));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(14.0, 11.0))));
                     let resp = child.add(egui::TextEdit::singleline(text).hint_text("Liste adı").font(f_reg(16.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
@@ -761,13 +769,22 @@ impl App {
                         done = Some(true);
                     }
                 }
-                Dialog::Delete(_, name) => {
-                    let g = wrapped(ui, &format!("“{name}” kütüphanenden kaldırılacak. Spotify'da listeyi geri yüklemek için hesap ayarlarındaki “Çalma listelerini kurtar” kullanılabilir."), f_reg(14.0), dim(), field.width(), 3);
+                Dialog::Delete(did, name) => {
+                    let msg = if did.starts_with(crate::mood_ui::MOOD_PREFIX) {
+                        format!("“{name}” Mood'dan silinecek. Bu geri alınamaz; şarkıların kendisi Spotify'da ve YouTube'da kalır.")
+                    } else {
+                        format!("“{name}” kütüphanenden kaldırılacak. Spotify'da listeyi geri yüklemek için hesap ayarlarındaki “Çalma listelerini kurtar” kullanılabilir.")
+                    };
+                    let g = wrapped(ui, &msg, f_reg(14.0), dim(), field.width(), 3);
                     ui.painter().galley(field.min, g, WHITE);
                     if ui.input(|i| i.key_pressed(Key::Enter)) {
                         done = Some(true);
                     }
                 }
+            }
+            // new list: on Spotify or in Mood?
+            if let Some(sw) = crate::mood_ui::create_toggle(ui, &d, Pos2::new(field.left(), field.bottom() + 14.0)) {
+                d = sw;
             }
             let by = panel.bottom() - 46.0;
             let ok = Rect::from_min_size(Pos2::new(panel.right() - 26.0 - 120.0, by - 20.0), Vec2::new(120.0, 40.0));
@@ -816,6 +833,10 @@ impl App {
             }
             Some(true) => match d {
                 Dialog::Create(t, _) if !t.trim().is_empty() => self.api.create_playlist(t.trim().to_string()),
+                Dialog::CreateMood(t, _, tracks) if !t.trim().is_empty() => self.mood_create(t.trim(), tracks),
+                Dialog::Rename(id, t, _) if id.starts_with(crate::mood_ui::MOOD_PREFIX) && !t.trim().is_empty() => self.mood_details(&id[crate::mood_ui::MOOD_PREFIX.len()..], &t, None),
+                Dialog::Details(id, t, desc, _) if id.starts_with(crate::mood_ui::MOOD_PREFIX) && !t.trim().is_empty() => self.mood_details(&id[crate::mood_ui::MOOD_PREFIX.len()..], &t, Some(&desc)),
+                Dialog::Delete(id, _) if id.starts_with(crate::mood_ui::MOOD_PREFIX) => self.mood_delete(&id[crate::mood_ui::MOOD_PREFIX.len()..]),
                 Dialog::Rename(id, t, _) if !t.trim().is_empty() => self.api.rename_playlist(id, t.trim().to_string()),
                 Dialog::Details(id, t, desc, _) if !t.trim().is_empty() => self.api.update_details(id, t.trim().to_string(), desc),
                 Dialog::Delete(id, _) => {
