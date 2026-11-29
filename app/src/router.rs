@@ -683,6 +683,19 @@ impl Router {
         }
     }
 
+    /// Append tracks after the end of the list (continuation of a single song).
+    pub fn append(&self, tracks: Vec<Track>) {
+        let mut g = self.inner.lock().unwrap();
+        g.q.items.extend(tracks);
+        self.refresh(&mut g);
+    }
+
+    /// Items still to come after the current one (list + user-added).
+    pub fn remaining(&self) -> usize {
+        let g = self.inner.lock().unwrap();
+        g.q.items.len().saturating_sub(g.q.index + 1) + g.q.next_up.len()
+    }
+
     pub fn enqueue_uri(&self, uri: String) {
         self.enqueue(bare(&uri, "", ""));
     }

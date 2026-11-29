@@ -219,6 +219,34 @@ impl GenreMix {
             .ok();
     }
 
+    /// A single song is about to run out: append ~25 similar Spotify songs
+    /// after it (Spotify plays them without a video window).
+    pub fn continue_after(&self, seed: Seed, key: Option<String>, router: crate::router::Router) {
+        let (api, ctx) = (self.api.clone(), self.ctx.clone());
+        std::thread::Builder::new()
+            .name("genre-continue".into())
+            .spawn(move || {
+                let mut exclude = HashSet::new();
+                exclude.insert(seed.uri.clone());
+                let (mut rows, _) = match key.as_deref() {
+                    Some(k) => build_similar(&api, k, &seed, None, &exclude),
+                    None => (Vec::new(), None),
+                };
+                if rows.len() < 10 {
+                    let have: HashSet<String> = rows.iter().map(|r| r.uri.clone()).collect();
+                    rows.extend(build_fallback(&api, &seed, &exclude).into_iter().filter(|r| !have.contains(&r.uri)));
+                }
+                rows.truncate(25);
+                if !rows.is_empty() {
+                    router.append(rows.iter().map(Into::into).collect());
+                    let name = if seed.name.is_empty() { seed.artist_name().to_string() } else { seed.name.clone() };
+                    api.toast(format!("Sıra “{name}” benzerleriyle devam edecek"));
+                    ctx.request_repaint();
+                }
+            })
+            .ok();
+    }
+
     fn hint_once(&self) {
         if HINT_DONE.swap(true, Ordering::Relaxed) {
             return;

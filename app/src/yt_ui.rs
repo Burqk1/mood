@@ -21,6 +21,19 @@ use std::time::{Duration, Instant};
 pub const YT_NEEDS_VISIBLE: &str = "YouTube parçası için oynatıcı görünür olmalı";
 
 /// Public watch link; used as the display uri of a YouTube track.
+/// Seed for "similar songs" from a video: "Artist - Title" titles give both;
+/// otherwise the channel (without " - Topic") stands in for the artist.
+pub fn yt_seed(t: &Track) -> crate::genre_mix::Seed {
+    let chan = t.artists.first().map(|a| a.0.trim_end_matches(" - Topic").to_string()).unwrap_or_default();
+    let (artist, title) = match t.title.split_once(" - ") {
+        Some((a, b)) if !a.trim().is_empty() && !b.trim().is_empty() => (a.trim().to_string(), b.trim().to_string()),
+        _ => (chan, t.title.clone()),
+    };
+    // drop "(Official Video)", "[Lyrics]" and the like
+    let title = title.split(['(', '[', '|']).next().unwrap_or(&title).trim().to_string();
+    crate::genre_mix::Seed { uri: String::new(), name: title, artists: vec![artist], artist_id: String::new() }
+}
+
 pub fn yt_link(id: &str) -> String {
     format!("https://www.youtube.com/watch?v={id}")
 }
@@ -43,6 +56,8 @@ pub struct Fallback {
 
 /// Playback state of the YouTube engine as App drives it.
 pub struct YtDrive {
+    /// video id a continuation was already requested for
+    pub continued: String,
     /// video id last written to the listening history
     pub recorded: String,
     /// the floating player was closed by the user (until Now Playing shows it again)
@@ -89,6 +104,7 @@ impl Default for YtDrive {
             vol_sent: None,
             paused_soloist: false,
             slot: None,
+            continued: String::new(),
             recorded: String::new(),
             pip_closed: false,
             search: Arc::default(),
@@ -207,6 +223,11 @@ impl App {
             if self.ytd.recorded != t.id.id {
                 self.ytd.recorded = t.id.id.clone();
                 crate::history::record(&t);
+            }
+            // a lone video: keep the music going with similar songs afterwards
+            if self.ytd.continued != t.id.id && self.router.remaining() == 0 {
+                self.ytd.continued = t.id.id.clone();
+                self.genre.continue_after(yt_seed(&t), self.lastfm.api_key(), self.router.clone());
             }
         }
         if self.yt.alive() {
