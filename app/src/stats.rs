@@ -33,6 +33,8 @@ struct Entry {
     album_id: Arc<str>,
     image: Arc<str>,
     ms: u64,
+    /// track length (ms), 0 when unknown
+    dur: u64,
 }
 
 #[derive(Default)]
@@ -253,6 +255,7 @@ fn parse_line(l: &str, it: &mut Interner) -> Option<Entry> {
         album_id: it.get(&s("album_id")),
         image: it.get(&s("image")),
         ms: v["ms"].as_u64().unwrap_or(0),
+        dur: v["dur"].as_u64().unwrap_or(0),
     })
 }
 
@@ -429,6 +432,7 @@ impl Stats {
             album_id: self.intern.get(&c.album_id),
             image: self.intern.get(&c.image),
             ms,
+            dur: c.dur.round() as u64,
         };
         if let Some(tx) = &self.tx {
             let _ = tx.send(Msg::Line(line));
@@ -451,6 +455,29 @@ impl Stats {
                 let _ = b.recv_timeout(Duration::from_secs(1));
             }
         }
+    }
+
+    /// Changes whenever a play is recorded or the file finished loading;
+    /// None until then (smart lists wait for the full history).
+    pub fn version(&self) -> Option<(usize, i64)> {
+        self.loaded.then(|| (self.entries.len(), self.entries.last().map_or(0, |e| e.ts)))
+    }
+
+    /// Copy of every recorded play for the smart lists (shares the strings).
+    pub fn plays(&self) -> Vec<crate::smart_lists::Play> {
+        self.entries
+            .iter()
+            .map(|e| crate::smart_lists::Play {
+                ts: e.ts,
+                uri: e.uri.clone(),
+                name: e.name.clone(),
+                artists: e.artists.clone(),
+                album: e.album.clone(),
+                album_id: e.album_id.clone(),
+                image: e.image.clone(),
+                dur: e.dur,
+            })
+            .collect()
     }
 
     fn today(&self) -> i64 {

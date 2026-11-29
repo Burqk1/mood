@@ -392,6 +392,7 @@ impl App {
             View::Profile => self.profile(&mut ui, &current),
             View::Recent => self.recent_page(&mut ui, &current),
             View::Mood(id) => self.mood_page(&mut ui, &id, &current, st),
+            View::Smart(k) => self.smart_page(&mut ui, k, &current, st),
             View::Now | View::Setup => {}
         }
     }
@@ -943,6 +944,7 @@ impl App {
                 if let Some(k) = mixes.draw_home(ui, &mut |ui, url, r, rad| self.img(ui, url, 0, r, rad), mix_accent) {
                     self.acts.push(Act::Mix(k));
                 }
+                self.smart_home(ui, &store);
                 section(ui, "Son çalınanlar");
                 // track cards: one row
                 let w = ui.available_width();
