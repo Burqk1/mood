@@ -29,6 +29,7 @@ mod router;
 mod settings;
 mod settings_page;
 mod setup;
+mod smart_lists;
 mod smtc;
 mod soloist;
 mod source;
@@ -98,6 +99,8 @@ pub enum View {
     Recent,
     /// Mood's own list (local_lists id)
     Mood(String),
+    /// "Akıllı listeler" page
+    Smart(smart_lists::SmartKind),
 }
 
 /// Work collected while drawing (the store lock is held then) and run after.
