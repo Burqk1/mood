@@ -1007,10 +1007,9 @@ impl App {
         }
         let dot = if st.is_active { Color32::from_rgb(80, 220, 120) } else { faint() };
         let dp = Pos2::new(vol_track.left() - 290.0, bar.center().y);
-        if bar.width() > 1100.0 {
-            ui.painter().circle_filled(dp, 3.5, dot);
-            ui.painter().text(dp + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, soloist::device_name(), f_mono(11.5), dim());
-        }
+        // device name lives in the devices menu; keep only a status dot on its icon
+        let _ = dp;
+        ui.painter().circle_filled(dvp + Vec2::new(9.0, -8.0), 3.0, dot);
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui, side: Rect) {
