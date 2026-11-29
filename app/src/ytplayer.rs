@@ -475,6 +475,14 @@ impl YtPlayer {
         }
     }
 
+    /// Give keyboard focus back to the egui window (a click into the player
+    /// moves it to the webview, so app shortcuts stop working until then).
+    pub fn focus_parent(&self) {
+        if let Some(wv) = &self.wv {
+            let _ = wv.focus_parent();
+        }
+    }
+
     /// Show the player again; resumes playback if a hide paused it.
     pub fn show(&mut self) {
         self.want_visible = true;
