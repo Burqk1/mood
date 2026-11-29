@@ -1416,15 +1416,43 @@ impl eframe::App for App {
         if !msg.is_empty() {
             self.toast_at = Some((msg, Instant::now()));
         }
-        if let Some((m, t)) = &self.toast_at {
-            if t.elapsed() < Duration::from_secs(5) {
-                let g = wrapped(ui, m, f_semi(13.0), WHITE, 560.0, 3);
-                let r = Rect::from_center_size(Pos2::new(rect.center().x, bar.top() - 40.0), g.size() + Vec2::new(32.0, 18.0));
-                let bad = ["edilemedi", "lamadı", "lemedi", "namadı", "alınamadı", "hata", "Hata"].iter().any(|w| m.contains(w));
-                ui.painter().rect_filled(r, 12.0, if bad { Color32::from_rgba_unmultiplied(150, 40, 50, 240) } else { Color32::from_rgba_unmultiplied(28, 26, 36, 244) });
-                ui.painter().rect_stroke(r, 12.0, egui::Stroke::new(1.0, Color32::from_white_alpha(34)), egui::StrokeKind::Inside);
-                ui.painter().galley(r.min + Vec2::new(16.0, 9.0), g, WHITE);
-                ctx.request_repaint_after(Duration::from_millis(500));
+        if let Some((m, t)) = self.toast_at.clone() {
+            const LIFE: f32 = 4.0;
+            let e = t.elapsed().as_secs_f32();
+            if e < LIFE {
+                // glass pill: slides up in, slides down out
+                let k_in = (e / 0.28).min(1.0);
+                let k_out = ((LIFE - e) / 0.35).min(1.0);
+                let ease = |k: f32| 1.0 - (1.0 - k).powi(3);
+                let vis = ease(k_in).min(ease(k_out));
+                let bad = ["edilemedi", "lamadı", "lemedi", "namadı", "alınamadı", "bulunamadı", "Geçersiz", "hata", "Hata"].iter().any(|w| m.contains(w));
+                let accent = rgb(self.accent);
+                let g = wrapped(ui, &m, f_semi(13.5), WHITE, 520.0, 2);
+                let size = Vec2::new(g.size().x + 64.0, (g.size().y + 22.0).max(44.0));
+                let base_y = if self.mini { rect.bottom() - 40.0 } else { bar.top() - 36.0 };
+                let c = Pos2::new(rect.center().x, base_y + (1.0 - vis) * 24.0);
+                let r = Rect::from_center_size(c, size);
+                let rad = (size.y / 2.0).min(22.0);
+                egui::Area::new(egui::Id::new("toast-layer")).order(egui::Order::Tooltip).fixed_pos(rect.min).interactable(false).show(&ctx, |ui| {
+                    ui.set_min_size(rect.size());
+                    glass_under(ui, r, rad);
+                    let p = ui.painter();
+                    let ic = Pos2::new(r.left() + 24.0, r.center().y);
+                    if bad {
+                        p.circle_filled(ic, 11.0, Color32::from_rgb(220, 70, 80));
+                        p.text(ic, Align2::CENTER_CENTER, "!", f_bold(13.0), WHITE);
+                    } else {
+                        p.circle_filled(ic, 11.0, accent);
+                        let l = 0.2126 * accent.r() as f32 + 0.7152 * accent.g() as f32 + 0.0722 * accent.b() as f32;
+                        p.text(ic, Align2::CENTER_CENTER, menus::I_CHECK, f_icon(10.0), if l > 150.0 { Color32::from_rgb(16, 14, 20) } else { WHITE });
+                    }
+                    p.galley(Pos2::new(r.left() + 44.0, r.center().y - g.size().y / 2.0), g, WHITE.gamma_multiply(vis.max(0.2)));
+                    // remaining time hairline
+                    let left = 1.0 - e / LIFE;
+                    let lr = Rect::from_min_size(Pos2::new(r.left() + rad, r.bottom() - 3.0), Vec2::new((r.width() - 2.0 * rad) * left, 1.5));
+                    p.rect_filled(lr, 1.0, if bad { Color32::from_rgb(220, 70, 80) } else { accent }.gamma_multiply(0.8));
+                });
+                ctx.request_repaint_after(Duration::from_millis(if k_in < 1.0 || k_out < 1.0 { 16 } else { 120 }));
             } else {
                 self.toast_at = None;
             }
