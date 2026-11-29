@@ -883,7 +883,7 @@ impl Mixes {
             g.ext = ext;
         }
         self.api.toast(format!("{title} · {} şarkı", uris.len()));
-        self.api.play_uris(uris, 0);
+        self.router.play(rows.iter().map(Into::into).collect(), 0);
     }
 
     /// Recently played track URIs (newest first, up to 50).
