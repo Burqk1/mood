@@ -1,59 +1,179 @@
-<p align="center"><img src="docs/logo.png" width="160" alt="Müzik"></p>
+<p align="center"><img src="docs/logo.png" width="140" alt="Müzik"></p>
 
-# Müzik
+<h1 align="center">Müzik</h1>
 
-Windows için hafif, cam görünümlü bir Spotify istemcisi. Ses, Spotify'ın resmi **Soloist** bileşeniyle çalar; kütüphane, arama ve çalma listeleri Spotify Web API'den gelir.
+<p align="center">
+  Windows için hafif, cam görünümlü bir Spotify istemcisi.<br>
+  Rust ile yazıldı · resmi Spotify bileşenleriyle çalar · 8 MB kurulum
+</p>
 
-Resmi Spotify uygulamasına göre yaklaşık 5 kat az RAM kullanır ve 7 kat hızlı açılır (ölçümler aşağıda).
+<p align="center">
+  <a href="../../releases/latest"><b>⬇ Muzik-Setup.exe'yi indir</b></a> ·
+  <a href="#kurulum">Kurulum</a> ·
+  <a href="#özellikler">Özellikler</a> ·
+  <a href="#sık-sorulanlar">SSS</a>
+</p>
 
-## Kurulum
+<p align="center"><img src="docs/screenshots/home.jpg" width="900" alt="Ana sayfa"></p>
 
-1. [Releases](../../releases/latest) sayfasından **Muzik-Setup.exe** dosyasını indir ve çalıştır. Yönetici izni istemez; program `%LOCALAPPDATA%\Programs\Muzik` klasörüne kurulur, Başlat menüsüne ve masaüstüne kısayol eklenir.
-   - Windows SmartScreen "tanınmayan uygulama" uyarısı verebilir: **Ek bilgi → Yine de çalıştır**. Dosya imzalı değil; kaynak kodu bu depoda ve kurulum dosyası GitHub Actions'ta derleniyor.
-2. İlk açılışta **Kurulum** sayfası seni adım adım götürür:
-   1. **Soloist**: Spotify'ın indirme sayfası açılır, Windows x86_64 zip dosyasını indir ve **İndirilenlerden kur**'a bas. (Soloist'in lisansı onu başka bir programın içinde dağıtmaya izin vermediği için bu adım gerekli.)
-   2. **Soloist API anahtarı**: [Spotify Developer](https://developer.spotify.com/dashboard) sitesinde Soloist bölümünden kendi anahtarını oluştur (`spak_…`) ve yapıştır.
-   3. **Bu bilgisayarı seç**: telefonundaki Spotify'da cihazlar listesinden bilgisayarını seç (ör. “Ahmet PC”).
-   4. **Spotify ile bağlan**: kütüphanen için giriş yap.
+---
 
-### Gereksinimler
+## Neden?
 
-- Windows 10/11 (64-bit), OpenGL 3.3 destekli ekran kartı
-- **Spotify Premium**
-- Uygulama Spotify'ın geliştirici modunda: giriş yapabilmen için depo sahibinin seni izinli kullanıcılara eklemesi gerekir. İstersen Kurulum sayfasından kendi Client ID'ni girebilirsin (kendi Spotify uygulamanda Redirect URI: `http://127.0.0.1:8898/callback`).
+Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalışır ve boşta bile 1 GB'tan fazla bellek kullanır. **Müzik** aynı hesabı, aynı kütüphaneyi ve aynı şarkıları; yerel olarak çizilen, Apple'ın Liquid Glass tasarım dilinden ilham alan bir arayüzle sunar.
+
+| | **Müzik** (çalarken) | Spotify masaüstü (boşta) |
+|---|---|---|
+| Açılış | **0,13 sn** | 0,88 sn |
+| Bellek (RAM) | **~200 MB** | ~1.060 MB |
+| İşlemci (30 sn ortalama) | %6,5 tek çekirdek | %7,7 tek çekirdek |
+| Kurulum boyutu | **8 MB** (+31 MB Soloist) | 444 MB |
+
+<sub>Aynı bilgisayarda ölçüldü. Müzik çalarken, Spotify boşta beklerken; yani karşılaştırma Spotify'ın lehine.</sub>
+
+## Ekran görüntüleri
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/now-playing.jpg" alt="Şimdi çalıyor"></td>
+    <td><img src="docs/screenshots/liked.jpg" alt="Beğenilen şarkılar"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Şimdi Çalıyor</b>: albüm rengini alan arka plan, sıradakiler, senkron sözler</td>
+    <td align="center"><b>Beğenilenler</b>: eklenme tarihi, ruh hali filtreleri, sürükle-bırak sıralama</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/stats.jpg" alt="İstatistikler"></td>
+    <td><img src="docs/screenshots/settings.jpg" alt="Ayarlar"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>İstatistikler</b>: kendi “Wrapped”in, bilgisayarında tutulur</td>
+    <td align="center"><b>Ayarlar</b>: tema rengi, yumuşak geçiş, ses dengeleme, ses çıkışı</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/library.jpg" alt="Kütüphane"></td>
+    <td align="center"><img src="docs/screenshots/mini.jpg" width="260" alt="Mini oynatıcı"><br><b>Mini oynatıcı</b>: her zaman üstte</td>
+  </tr>
+  <tr>
+    <td align="center"><b>Kütüphane</b>: çalma listeleri, albümler, sanatçılar, podcast'ler</td>
+    <td></td>
+  </tr>
+</table>
 
 ## Özellikler
 
-- Beğenilenler, çalma listeleri, albümler, sanatçılar, arama; beğen / kaydet / takip et
-- Çalma listesi oluşturma, adlandırma, silme; şarkı ekleme/çıkarma; sıralama ve filtre
-- Senkron şarkı sözleri (LRCLIB), Jam ile birlikte dinleme, cihaz seçici
-- Uyku zamanlayıcısı, Windows medya tuşları ve ses paneli, Discord “Dinliyor” durumu
-- Komut paleti (Ctrl+K), mini oynatıcı, Liquid Glass shader
-- Gerçek görselleştirici (Windows ses çıkışından spektrum), ses çıkışı seçici, kayıpsız ses seviyesi modu (Soloist %100)
-- Yumuşak geçiş, sanatçı karışımı, tam ekran şarkı sözleri, listede sürükle-bırak sıralama
-- Podcast'ler, dinleme istatistikleri, Last.fm scrobble, sistem tepsisi ve Windows ile başlatma
-- Akıllı geçiş (sondaki sessizliği atlar), ses dengeleme, tempo/enerji öğrenme
-- Senin için karışımlar (Senin karışımın, Sakin, Enerjik, Odak, Keşfet) ve sonsuz çalma
-- Cam menüler, tema rengi sabitleme ve renk profilleri, Ayarlar sayfası, kullanılamayan şarkıları gri gösterme
+### Dinleme
+- Beğenilenler, çalma listeleri, albümler, sanatçılar, podcast'ler ve arama
+- Beğen, kaydet, takip et; çalma listesi oluştur, adlandır, açıklama ekle, gizle veya herkese aç, sil
+- Şarkıları listeye ekle veya çıkar, listeleri birbirine kopyala, listeleri kenar çubuğunda sabitle
+- Kendi listelerinde ve Beğenilenler'de sürükle-bırak sıralama (Beğenilenler'deki sıra yalnızca bu uygulamada geçerli)
+- Tablolarda arama, sütunlara göre sıralama; kullanılamayan şarkılar Spotify'daki gibi gri görünür
+- Sıradakiler: kapaklarıyla listelenir, tıklayınca o şarkıya geçilir
+- **Senkron şarkı sözleri** (LRCLIB): yan panelde veya tam ekran; satıra tıklayınca şarkı o ana atlar
 
-## Performans (aynı bilgisayar)
+### Akıllı çalma
+- **Yumuşak geçiş:** şarkının sonu ayarlanabilir sürede (1–12 sn) kısılır, sondaki boşluk beklenmeden yeni şarkı alçaktan yükselerek başlar
+- **Ses dengeleme:** şarkılar arasındaki ses farkı otomatik eşitlenir
+- **Tempo ve enerji öğrenme:** dinlediğin şarkılar ölçülür; karışımlar buna göre akıcı sıralanır
+- **Senin için karışımlar:** Senin karışımın, Sakin, Enerjik, Odak ve Keşfet; dinleme geçmişinden kurulur
+- **Sanatçı karışımı** (Spotify radyosunun yerine) ve **sonsuz çalma**
+- Uyku zamanlayıcısı (15/30/45/60 dk veya şarkı bitince)
 
-| | Müzik (çalarken) | Spotify masaüstü (boşta) |
-|---|---|---|
-| Açılış | 0,13 sn | 0,88 sn |
-| RAM | ~200 MB | ~1.060 MB |
-| CPU (30 sn ort.) | %6,5 tek çekirdek | %7,7 tek çekirdek |
-| Kurulum boyutu | 8 MB + 31 MB Soloist | 444 MB |
+### Görünüm
+- GPU shader'ı ile çizilen **Liquid Glass**: cam çalma çubuğu, menüler, pencereler ve bildirimler
+- Albüm kapağının rengini alan arka plan, ya da sabitleyebileceğin ve profil olarak kaydedebileceğin bir tema rengi
+- Serif başlıklar, nokta-matris seviye göstergesi, gerçek spektrum görselleştirici
+- Animasyonlu geçişler: kapak çubuktan büyüyerek açılır, başlıklar kaydırınca küçülür
+- Komut paleti (**Ctrl+K**), mini oynatıcı, çerçevesiz pencere
+
+### Windows ile uyum
+- Klavyedeki medya tuşları ve Windows ses panelinde şarkı ile kapak
+- Sistem tepsisi: kapatınca tepside çalmaya devam eder, Windows ile başlayabilir
+- Ses çıkışı seçimi (ör. kulaklık veya DAC) ve **kayıpsız ses seviyesi** modu (Soloist %100, ses Windows'tan ayarlanır)
+- Discord'da “Dinliyor” durumu, Last.fm scrobble
+- **Jam:** telefonundan başlattığın Jam'in ortak sırası burada görünür, buradan şarkı eklenebilir
+
+### Profil ve istatistik
+- Profil: bu ayın en çok dinlenen sanatçıları ve şarkıları, çalma listelerin
+- İstatistikler: toplam süre, en çok dinlenenler, saat ve gün dağılımı, en uzun seri (bilgisayarında tutulur)
+
+## Kurulum
+
+1. [Releases](../../releases/latest) sayfasından **Muzik-Setup.exe**'yi indir ve çalıştır.
+   - Yönetici izni istemez. Program `%LOCALAPPDATA%\Programs\Muzik` klasörüne kurulur; Başlat menüsüne ve masaüstüne kısayol eklenir, Windows'un *Uygulamalar* listesinden kaldırılabilir.
+   - Windows SmartScreen “tanınmayan uygulama” diyebilir: **Ek bilgi → Yine de çalıştır**. Dosya imzalı değil; kaynak kodu bu depoda, kurulum dosyası GitHub Actions'ta derleniyor (her sürümün yanında SHA-256 özeti var).
+2. İlk açılışta **Kurulum** sayfası seni adım adım götürür:
+   1. **Soloist:** Spotify'ın indirme sayfası açılır. Windows x86_64 zip dosyasını indir; Müzik indirme bitince onu kendisi kurar.
+   2. **API anahtarı:** [Spotify Developer](https://developer.spotify.com/dashboard) sitesinde Soloist bölümünden kendi anahtarını (`spak_…`) oluştur ve kopyala. Müzik panodan kendisi alır.
+   3. **Bu bilgisayarı seç:** telefonundaki Spotify'da cihazlar listesinden bilgisayarını seç (ör. “Ahmet PC”). Bir kez yeterli.
+   4. **Spotify ile bağlan:** kütüphanen için tarayıcıda giriş yap.
+
+### Gereksinimler
+- Windows 10/11 (64-bit), OpenGL 3.3 destekleyen bir ekran kartı
+- **Spotify Premium**
+- Uygulama Spotify'ın geliştirici modunda: giriş yapabilmek için depo sahibinin seni izinli kullanıcılara eklemesi gerekir. Alternatif olarak Kurulum sayfasından kendi Client ID'ni girebilirsin (kendi Spotify uygulamanda Redirect URI: `http://127.0.0.1:8898/callback`).
+
+## Kısayollar
+
+| Tuş | İşlev |
+|---|---|
+| **Boşluk** | Çal / duraklat |
+| **Ctrl + →  /  Ctrl + ←** | Sonraki / önceki şarkı |
+| **Ctrl + K** | Komut paleti (her yerde ara, git, çal) |
+| **Alt + Shift + B** | Çalan şarkıyı beğen / beğeniden çıkar |
+| **Esc**  /  **Alt + ←** | Geri |
+| **Orta tuş** | Otomatik kaydırma (Windows'taki gibi) |
+| **Medya tuşları** | Çal/duraklat, sonraki, önceki |
+
+## Nasıl çalışıyor?
+
+```
+┌────────────── Müzik (Rust, egui + OpenGL) ──────────────┐
+│ arayüz · Liquid Glass shader · DJ motoru · istatistikler │
+└──────┬──────────────────────────────┬──────────────────┘
+       │ yerel WebSocket              │ HTTPS (OAuth PKCE)
+┌──────▼──────────┐          ┌────────▼─────────┐
+│ Spotify Soloist │          │ Spotify Web API  │
+│ (resmi, sesi    │          │ kütüphane, arama,│
+│  çalan bileşen) │          │ listeler         │
+└─────────────────┘          └──────────────────┘
+```
+
+- **Ses** Spotify'ın resmi, başsız istemcisi **Soloist** ile çalar; kopya korumasına dokunulmaz, hiçbir şarkı kaydedilmez veya indirilmez.
+- **Kütüphane** senin Spotify hesabınla, Spotify Web API üzerinden gelir.
+- **Görselleştirici ve DJ motoru** yalnızca Windows'un ses çıkışını *ölçer* (seviye ve spektrum); sese müdahale etmez.
+
+## Sınırlar
+
+Bunlar Spotify'ın Soloist'e ve geliştirici moduna koyduğu sınırlar; uygulamada aşılamaz:
+
+- **Ses kalitesi 160 kbps** (Ogg Vorbis). Soloist'te kalite seçeneği yok.
+- **Gerçek çapraz geçiş** (iki şarkı üst üste) mümkün değil: bir hesapta aynı anda tek ses akışı çalabiliyor. Müzik bunun yerine yumuşak kısma ve yükselerek açılma kullanır.
+- **Takipçi listesi, başka kullanıcıların profilleri, sanatçı takipçi sayısı, Spotify radyosu ve öneriler** geliştirici modundaki uygulamalara kapalı.
+- Çevrimdışı indirme yok.
+
+## Sık sorulanlar
+
+**Hesabım için güvenli mi?**
+Giriş, Spotify'ın kendi sayfasında yapılır (OAuth PKCE); şifren uygulamaya hiç girmez. Oturum bilgileri yalnızca senin bilgisayarında (`%APPDATA%\muzik`) tutulur. Spotify dışında veri yalnızca senin kullandığın özelliklerle gider: şarkı sözleri için çalan şarkının adı LRCLIB'e, açarsan Discord'a ve Last.fm'e. Reklam, telemetri veya istatistik toplama yok.
+
+**Spotify kapalıyken çalışır mı?**
+Evet. Spotify uygulamasının açık olmasına gerek yok; Soloist kendi başına çalar.
+
+**Telefondan kontrol edebilir miyim?**
+Evet. Bilgisayarın Spotify Connect cihazı olarak görünür; telefondan şarkı değiştirebilir, ses açıp kısabilirsin.
+
+**Soloist neden ayrıca indiriliyor?**
+Soloist'in kullanım koşulları onu başka bir programla birlikte dağıtmaya izin vermiyor. Müzik, indirdiğin zip'i kendisi kurar. Soloist sürümleri 90 günde bir sona eriyor; süre dolmadan uygulama uyarır.
 
 ## Kaynaktan derleme
 
+```bat
+build-release.cmd        :: → dist\Muzik-Setup.exe
 ```
-build-release.cmd        → dist\Muzik-Setup.exe
-```
 
-Rust (stable, MSVC) gerekir. GitHub'da `v*` etiketi atıldığında Actions aynı kurulum dosyasını derleyip Release'e ekler.
+Rust (stable, MSVC) gerekir. GitHub'da `v*` etiketi atıldığında Actions aynı kurulum dosyasını derleyip Releases'e ekler.
 
-## Notlar
+---
 
-- Ses kalitesi Soloist'in sınırında: şu an 160 kbps Ogg Vorbis. Spotify Soloist'e kalite seçeneği ekleyene kadar artırılamaz.
-- Hiçbir şarkı indirilmez veya kaydedilmez; DRM'e dokunulmaz.
+<sub>Müzik bağımsız bir projedir; Spotify AB ile bir bağlantısı yoktur. Spotify, Spotify AB'nin ticari markasıdır. Uygulama yalnızca Spotify'ın resmi bileşenlerini ve herkese açık API'lerini kullanır.</sub>
