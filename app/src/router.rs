@@ -308,7 +308,9 @@ impl Queue {
         // a user-added YouTube item waits (Spotify's own "Next up" is empty)
         // and Spotify moved on from the track that was playing: it plays now
         let yt_waits = self.next_up.first().is_some_and(|t| t.is(SourceKind::YouTube) && t.playable) && !st.upcoming.iter().any(|q| q.source == "queue");
-        if yt_waits && self.items.get(self.index).is_some_and(|x| x.id.id == self.cur) {
+        // (from a context track, or from a Spotify "Next up" track that is not in the list)
+        let from_known = !self.cur.is_empty() && (self.items.get(self.index).is_some_and(|x| x.id.id == self.cur) || !self.items.iter().any(|x| x.id.id == self.cur));
+        if yt_waits && from_known {
             let moved_on = cur != self.cur && self.items.get(self.index + 1).is_some_and(|x| x.id.id == cur);
             if moved_on || finished || autoplayed {
                 let tr = Arc::new(self.next_up.remove(0));
@@ -997,6 +999,17 @@ mod tests {
         // after the video Soloist resumes b
         assert_eq!(q.yt_next(), Some(Start::Resume));
         assert!(!q.is_yt());
+    }
+
+    #[test]
+    fn waiting_video_follows_a_spotify_next_up_track() {
+        let mut q = Queue { items: vec![sp("a"), sp("b")], ..Default::default() };
+        q.next_up.push(yt("y"));
+        q.sync(&st("a", &[("x", "queue"), ("b", "context")]));
+        assert_eq!(q.sync(&st("x", &[("b", "context")])), None);
+        assert_eq!(q.sync(&st("b", &[])), Some(Handover::User));
+        assert_eq!(q.index, 1);
+        assert!(matches!(&q.now, Now::YouTube { resume: true, .. }));
     }
 
     #[test]
