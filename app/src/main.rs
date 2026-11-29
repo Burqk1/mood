@@ -1187,9 +1187,18 @@ impl App {
             if st.upcoming.is_empty() {
                 ui.painter().text(Pos2::new(q.left() + 26.0, yy), Align2::LEFT_TOP, "Sırada şarkı yok", f_reg(14.0), dim());
             }
-            for it in &st.upcoming {
+            let mut jump: Option<usize> = None;
+            for (qi, it) in st.upcoming.iter().enumerate() {
                 if yy + 48.0 > q.bottom() - 16.0 {
                     break;
+                }
+                let hit = Rect::from_min_max(Pos2::new(q.left() + 10.0, yy - 4.0), Pos2::new(q.right() - 10.0, yy + 50.0));
+                let hresp = ui.interact(hit, ui.make_persistent_id(("q-row", qi)), Sense::click());
+                if hresp.hovered() {
+                    ui.painter().rect_filled(hit, 10.0, Color32::from_white_alpha(18));
+                }
+                if hresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    jump = Some(qi);
                 }
                 let art = Rect::from_min_size(Pos2::new(q.left() + 22.0, yy), Vec2::splat(44.0));
                 match it.row.as_ref().map(|r| r.image.clone()).filter(|u| !u.is_empty()) {
@@ -1209,6 +1218,19 @@ impl App {
                     ui.painter().circle_filled(Pos2::new(q.left() + 13.0, art.center().y), 3.0, rgb(self.accent));
                 }
                 yy += 56.0;
+            }
+            if let Some(qi) = jump {
+                // context items: start the context at that track (keeps the rest of the list);
+                // queue items: skip forward to it
+                let it = &st.upcoming[qi];
+                let uri = it.row.as_ref().map(|r| r.uri.clone()).unwrap_or_default();
+                if it.source != "queue" && !st.context_uri.is_empty() && !uri.is_empty() {
+                    self.acts.push(Act::PlayCtx(st.context_uri.clone(), Some(uri)));
+                } else {
+                    for _ in 0..=qi {
+                        self.engine.cmd("skip_next");
+                    }
+                }
             }
         }
     }
