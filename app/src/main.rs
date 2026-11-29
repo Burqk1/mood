@@ -31,6 +31,7 @@ mod stats;
 mod tray;
 mod views;
 mod webapi;
+mod ytplayer;
 
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Sense, Vec2};
 use eframe::egui_glow;
@@ -972,6 +973,9 @@ impl eframe::App for App {
 }
 
 fn main() -> eframe::Result {
+    if let Some(video) = ytplayer::debug_from_env() {
+        return ytplayer::run_debug(video);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Mood")
