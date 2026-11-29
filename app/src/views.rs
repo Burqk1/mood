@@ -203,6 +203,23 @@ pub fn card_menu(resp: &egui::Response, c: &Card, uid: &str, in_library: bool, o
     });
 }
 
+/// Liked songs in the user's local custom order (new likes first).
+pub fn order_liked(liked: &[TrackRow], order: &[String]) -> Vec<TrackRow> {
+    if order.is_empty() {
+        return liked.to_vec();
+    }
+    let pos: std::collections::HashMap<&str, usize> = order.iter().enumerate().map(|(i, u)| (u.as_str(), i)).collect();
+    let mut fresh: Vec<TrackRow> = liked.iter().filter(|t| !pos.contains_key(t.uri.as_str())).cloned().collect();
+    let mut known: Vec<TrackRow> = liked.iter().filter(|t| pos.contains_key(t.uri.as_str())).cloned().collect();
+    known.sort_by_key(|t| pos[t.uri.as_str()]);
+    fresh.extend(known);
+    fresh
+}
+
+pub fn liked_order_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("muzik").join("liked_order.json")
+}
+
 pub struct RowCtx<'a> {
     pub liked: &'a std::collections::HashSet<String>,
     pub playlists: &'a [Card],
@@ -467,7 +484,7 @@ impl App {
                     ui.label(egui::RichText::new("Kendi listen yok").color(faint()));
                 }
             });
-            if let Some(pid) = rc.from_pl {
+            if let Some(pid) = rc.from_pl.filter(|p| *p != "__liked") {
                 if mi(ui, crate::menus::I_DELETE, "Bu listeden çıkar") {
                     acts.push(Act::RemoveFrom(pid.to_string(), uri.clone()));
                     ui.close();
@@ -925,7 +942,12 @@ impl App {
                 self.engine.cmd("pause");
             } else {
                 self.engine.cmd_with("set_shuffle", json!({"enabled": false}));
-                self.acts.push(Act::PlayCtx(ctx.clone(), None));
+                if self.liked_order.is_empty() {
+                    self.acts.push(Act::PlayCtx(ctx.clone(), None));
+                } else {
+                    let o = order_liked(&store.liked, &self.liked_order);
+                    self.acts.push(Act::PlayUris(o.iter().filter(|t| !crate::webapi::is_unplayable(&t.uri)).take(100).map(|t| t.uri.clone()).collect(), 0));
+                }
             }
         }
         if shuffle {
@@ -954,6 +976,17 @@ impl App {
                 }
                 ui.add_space(4.0);
             }
+            if !self.liked_order.is_empty() {
+                ui.add_space(8.0);
+                let g = wrapped(ui, "Sırayı sıfırla", f_semi(13.0), WHITE, 200.0, 1);
+                let (r, resp) = ui.allocate_exact_size(g.size() + Vec2::new(26.0, 14.0), Sense::click());
+                ui.painter().rect_stroke(r, r.height() / 2.0, egui::Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 120 } else { 60 })), egui::StrokeKind::Inside);
+                ui.painter().galley(r.min + Vec2::new(13.0, 7.0), g, WHITE);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Eklenme tarihine göre sırala").clicked() {
+                    self.liked_order.clear();
+                    let _ = std::fs::remove_file(liked_order_path());
+                }
+            }
             if self.liked_chip != 0 {
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new(format!("{known} şarkı ölçüldü — dinledikçe artar")).font(f_reg(12.0)).color(faint()));
@@ -979,10 +1012,15 @@ impl App {
                 .cloned()
                 .collect()
         };
-        let rc = RowCtx { liked: &store.liked_set, playlists: &store.playlists, from_pl: None, reorder: false };
+        // custom order (local: Spotify does not allow reordering Liked Songs)
+        let ordered = crate::views::order_liked(&store.liked, &self.liked_order);
+        let custom = !self.liked_order.is_empty();
+        let rc = RowCtx { liked: &store.liked_set, playlists: &store.playlists, from_pl: (chip == 0).then_some("__liked"), reorder: false };
         self.show_added = true;
         if chip == 0 {
-            self.track_table(ui, "liked", &store.liked, Some(&ctx), current, &rc);
+            // with a custom order play our order, not Spotify's
+            let ctx_opt = if custom { None } else { Some(ctx.as_str()) };
+            self.track_table(ui, "liked", &ordered, ctx_opt, current, &rc);
         } else {
             self.track_table(ui, &format!("liked-{chip}"), &rows, Some(&ctx), current, &rc);
         }

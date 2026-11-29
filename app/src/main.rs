@@ -343,6 +343,8 @@ pub struct App {
     own_pls: Vec<(String, String)>,
     /// scroll-area salt of the table under the next page header (collapse on scroll)
     hdr_salt: Option<String>,
+    /// local custom order of Liked Songs (uris)
+    liked_order: Vec<String>,
     /// middle-click autoscroll: (anchor, started, dragged while held)
     autoscroll: Option<(Pos2, Instant, bool)>,
     np_layout_art: Rect,
@@ -485,6 +487,7 @@ impl App {
             logo_tex: None,
             own_pls: Vec::new(),
             hdr_salt: None,
+            liked_order: std::fs::read_to_string(views::liked_order_path()).ok().and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default(),
             autoscroll: None,
             np_layout_art: Rect::NOTHING,
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
@@ -540,6 +543,20 @@ impl App {
                 }
                 Act::Pop(p) => self.open_pop(p),
                 Act::Dialog(d) => self.dialog = Some(d),
+                Act::Reorder(id, from, to) if id == "__liked" => {
+                    let mut rows = views::order_liked(&self.api.store.lock().unwrap().liked, &self.liked_order);
+                    if from < rows.len() && to <= rows.len() {
+                        let t = rows.remove(from);
+                        let at = if to > from { to - 1 } else { to };
+                        rows.insert(at.min(rows.len()), t);
+                    }
+                    let first = self.liked_order.is_empty();
+                    self.liked_order = rows.into_iter().map(|t| t.uri).collect();
+                    let _ = std::fs::write(views::liked_order_path(), serde_json::Value::from(self.liked_order.clone()).to_string());
+                    if first {
+                        self.api.toast("Sıra bu uygulamada kaydedildi (Spotify Beğenilenler'de sıralamaya izin vermiyor)".into());
+                    }
+                }
                 Act::Reorder(id, from, to) => self.api.reorder(id, from, to),
                 Act::ArtistMix(id, name) => self.api.artist_mix(id, name),
                 Act::Mix(k) => self.mixes.play(k),
