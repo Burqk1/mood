@@ -40,6 +40,13 @@ pub enum Sleep {
     EndOfTrack,
 }
 
+pub struct FadeSt {
+    base: u8,
+    uri: String,
+    fade_in: Option<Instant>,
+    last: u8,
+}
+
 #[derive(Clone)]
 enum PA {
     TransferHere,
@@ -54,6 +61,13 @@ enum PA {
     Delete(String, String),
     Copy(String),
     Discord,
+    Fade,
+    Mix(String, String),
+    TrayClose,
+    Autostart,
+    Out(Option<String>),
+    BitPerfect,
+    Visualizer,
 }
 
 struct Item {
@@ -102,6 +116,7 @@ impl App {
     pub(crate) fn open_pop(&mut self, p: Pop) {
         if matches!(p, Pop::Devices(_)) {
             self.api.load_devices();
+            self.out_devices = crate::audio::devices();
         }
         self.pop = if self.pop.as_ref() == Some(&p) { None } else { Some(p) };
     }
@@ -129,6 +144,12 @@ impl App {
                     v.push(Item { on: active, ..item(I_DEVICES, format!("{name} · {kind}"), PA::Transfer(id)) });
                 }
                 v.push(item(I_REFRESH, "Listeyi yenile", PA::Refresh));
+                v.push(head("SES ÇIKIŞI (BU BİLGİSAYAR)"));
+                let cur = self.settings.audio_device.clone();
+                v.push(Item { on: cur.is_none(), ..item(I_VOLUME, "Windows varsayılanı", PA::Out(None)) });
+                for d in &self.out_devices {
+                    v.push(Item { on: cur.as_deref() == Some(d.id.as_str()), ..item(I_VOLUME, d.name.clone(), PA::Out(Some(d.id.clone()))) });
+                }
             }
             Pop::More(_) => {
                 v.push(head("UYKU ZAMANLAYICISI"));
@@ -144,6 +165,13 @@ impl App {
                     v.push(item(I_TIMER, format!("{m} dakika"), PA::Sleep(m)));
                 }
                 v.push(item(I_TIMER, "Şarkı bitince", PA::Sleep(0)));
+                v.push(head("ÇALMA"));
+                v.push(Item { on: self.settings.fade, ..item(I_REFRESH, "Yumuşak geçiş (şarkı sonu kısılır)", PA::Fade) });
+                v.push(Item { on: self.settings.bitperfect, ..item(I_VOLUME, "Kayıpsız ses seviyesi (Soloist %100)", PA::BitPerfect) });
+                v.push(Item { on: self.settings.visualizer, ..item(I_MUSIC, "Görselleştirici", PA::Visualizer) });
+                if let Some((an, aid)) = st.current_row.as_ref().and_then(|r| r.artists.first().cloned()).filter(|a| !a.1.is_empty()) {
+                    v.push(item(crate::I_SHUFFLE, format!("{an} karışımı"), PA::Mix(aid, an)));
+                }
                 v.push(head("DİĞER"));
                 if st.track.is_some() {
                     v.push(item(I_LINK, "Şarkı bağlantısını kopyala", PA::CopyCurrent));
@@ -158,6 +186,9 @@ impl App {
                 };
                 v.push(Item { on: self.discord.connected(), ..item(I_PEOPLE, dc, PA::Discord) });
                 v.push(item(I_MINI, "Mini oynatıcı", PA::Mini));
+                v.push(head("UYGULAMA"));
+                v.push(Item { on: self.settings.close_to_tray, ..item(I_MINI, "Kapatınca tepside çalmaya devam et", PA::TrayClose) });
+                v.push(Item { on: crate::tray::autostart_enabled(), ..item(I_REFRESH, "Windows ile başlat", PA::Autostart) });
                 v.push(item(I_EDIT, "Kurulum ve hesap ayarları", PA::Go(View::Setup)));
             }
             Pop::Playlist(_, id, name) => {
@@ -260,8 +291,136 @@ impl App {
             PA::Go(v) => self.go(v),
             PA::Mini => self.set_mini(true),
             PA::Discord => self.dialog = Some(Dialog::Discord(String::new(), false)),
+            PA::Fade => {
+                self.settings.fade = !self.settings.fade;
+                self.settings.save();
+                self.api.toast(if self.settings.fade { "Yumuşak geçiş açık".into() } else { "Yumuşak geçiş kapalı".into() });
+            }
+            PA::Mix(id, name) => self.api.artist_mix(id, name),
+            PA::Out(id) => {
+                self.settings.audio_device = id.clone();
+                self.settings.save();
+                self.analyzer.set_device(id);
+                soloist::restart();
+                self.api.toast("Ses çıkışı değişti · Soloist yeniden başlıyor, gerekirse çal'a bas".into());
+            }
+            PA::BitPerfect => {
+                let dev = self.settings.audio_device.clone();
+                if !self.settings.bitperfect {
+                    // move the level from Soloist (digital attenuation) to Windows
+                    let v = st.volume as f32 / 100.0;
+                    let cur = crate::audio::get_volume(dev.as_deref()).unwrap_or(1.0);
+                    let target = (v * cur).clamp(0.0, 1.0);
+                    crate::audio::set_volume(dev.as_deref(), target);
+                    self.sys_vol = target;
+                    self.engine.cmd_with("set_volume", json!({"volume": 100}));
+                    self.settings.bitperfect = true;
+                    self.api.toast("Soloist %100: ses seviyesi artık Windows'tan ayarlanıyor".into());
+                } else {
+                    self.settings.bitperfect = false;
+                    self.api.toast("Ses seviyesi yeniden Soloist'ten ayarlanıyor".into());
+                }
+                self.settings.save();
+            }
+            PA::Visualizer => {
+                self.settings.visualizer = !self.settings.visualizer;
+                self.settings.save();
+            }
+            PA::TrayClose => {
+                self.settings.close_to_tray = !self.settings.close_to_tray;
+                self.settings.save();
+            }
+            PA::Autostart => {
+                let on = !crate::tray::autostart_enabled();
+                crate::tray::set_autostart(on);
+                self.api.toast(if on { "Windows açılınca tepside başlayacak".into() } else { "Otomatik başlatma kapalı".into() });
+            }
             PA::Rename(id, name) => self.dialog = Some(Dialog::Rename(id, name, false)),
             PA::Delete(id, name) => self.dialog = Some(Dialog::Delete(id, name)),
+        }
+    }
+
+    /// Soft transitions: Soloist cannot overlap two tracks, so the last 4 s are
+    /// faded down and the next track fades back up over 1.5 s.
+    pub(crate) fn tick_fade(&mut self, st: &soloist::State) {
+        if !self.settings.fade {
+            if let Some(f) = self.fade.take() {
+                self.engine.cmd_with("set_volume", json!({"volume": f.base}));
+            }
+            return;
+        }
+        let uri = st.track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
+        let dur = st.track.as_ref().map_or(0.0, |t| t.duration_ms);
+        let left = dur - st.position_ms();
+        const OUT: f64 = 4000.0;
+        if self.fade.is_none() {
+            if st.playing() && dur > 30_000.0 && left < OUT && left > 300.0 && self.vol_drag.is_none() {
+                self.fade = Some(FadeSt { base: st.volume.max(1), uri: uri.clone(), fade_in: None, last: st.volume });
+            } else {
+                return;
+            }
+        }
+        let f = self.fade.as_mut().unwrap();
+        let target: f32;
+        let mut done = false;
+        if f.fade_in.is_none() && uri != f.uri {
+            f.fade_in = Some(Instant::now());
+        }
+        match f.fade_in {
+            None => {
+                if !st.playing() || left > OUT + 800.0 {
+                    target = f.base as f32;
+                    done = true;
+                } else {
+                    target = f.base as f32 * ((left / OUT) as f32).clamp(0.12, 1.0);
+                }
+            }
+            Some(t0) => {
+                let k = t0.elapsed().as_secs_f32() / 1.5;
+                if k >= 1.0 {
+                    target = f.base as f32;
+                    done = true;
+                } else {
+                    target = f.base as f32 * (0.12 + 0.88 * k);
+                }
+            }
+        }
+        let v = target.round().clamp(0.0, 100.0) as u8;
+        if v.abs_diff(f.last) >= 2 || (done && v != f.last) {
+            f.last = v;
+            self.engine.cmd_with("set_volume", json!({"volume": v}));
+        }
+        if done {
+            self.fade = None;
+        } else {
+            self.ctx.request_repaint_after(Duration::from_millis(60));
+        }
+    }
+
+    /// Full-screen lyrics on the now-playing page.
+    pub(crate) fn full_lyrics(&mut self, ui: &mut egui::Ui, st: &soloist::State, art: Rect, right: f32, bar: Rect) {
+        let x = art.right() + 24.0;
+        if let Some(t) = &st.track {
+            let g = wrapped(ui, &t.name, f_serif(30.0), WHITE, right - x - 200.0, 1);
+            ui.painter().galley(Pos2::new(x, art.top() + 18.0), g, WHITE);
+            let g = wrapped(ui, &t.artists, f_reg(16.0), dim(), right - x - 200.0, 1);
+            ui.painter().galley(Pos2::new(x, art.top() + 60.0), g, WHITE);
+        }
+        let back = Rect::from_min_size(Pos2::new(right - 64.0 - 150.0, art.top() + 30.0), Vec2::new(150.0, 38.0));
+        if pill_btn(ui, "lyr-close", back, crate::I_DOWN, "Kapağa dön", None) {
+            self.lyrics_full = false;
+        }
+        let Some(t) = &st.track else { return };
+        self.lyrics.want(&t.uri, &t.name, &t.artists, &t.album, t.duration_ms);
+        let state = self.lyrics.state(&t.uri).unwrap_or(crate::lyrics::LyricsState::Loading);
+        let lr = Rect::from_min_max(Pos2::new(art.left() - 24.0, art.bottom() + 20.0), Pos2::new(right - 40.0, bar.top() - 18.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(lr));
+        child.set_clip_rect(lr);
+        if let Some(ms) = crate::lyrics::draw_sized(&mut child, lr, &state, st.position_ms(), self.accent, 40.0) {
+            self.engine.cmd_with("seek", json!({"position_ms": ms.round()}));
+            let mut s = self.engine.state.lock().unwrap();
+            s.pos_ms = ms.round();
+            s.pos_ts = soloist::now_ms();
         }
     }
 

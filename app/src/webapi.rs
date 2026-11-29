@@ -164,7 +164,7 @@ fn now() -> f64 {
     crate::soloist::now_ms() / 1000.0
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         match b {
@@ -328,7 +328,7 @@ impl Api {
         }
     }
 
-    fn call(&self, method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
+    pub(crate) fn call(&self, method: &str, url: &str, body: Option<Value>) -> Result<Value, String> {
         let full = if url.starts_with("http") { url.to_string() } else { format!("{API}{url}") };
         for _ in 0..3 {
             let tok = self.access()?;
@@ -378,7 +378,7 @@ impl Api {
         self.ctx.request_repaint();
     }
 
-    fn spawn(self: &Arc<Self>, f: impl FnOnce(&Arc<Api>) + Send + 'static) {
+    pub(crate) fn spawn(self: &Arc<Self>, f: impl FnOnce(&Arc<Api>) + Send + 'static) {
         let me = self.clone();
         std::thread::spawn(move || {
             f(&me);
@@ -894,6 +894,92 @@ impl Api {
                 api.load_playlists();
             }
             Err(e) => api.toast(format!("Silinemedi: {e}")),
+        });
+    }
+
+    /// Move one track inside an own playlist (local first, then the API).
+    pub fn reorder(self: &Arc<Self>, playlist_id: String, from: usize, to: usize) {
+        let key = format!("{:?}:{playlist_id}", Kind::Playlist);
+        {
+            let mut s = self.store.lock().unwrap();
+            if let Some(p) = s.pages.get_mut(&key) {
+                if from < p.tracks.len() && to <= p.tracks.len() {
+                    let t = p.tracks.remove(from);
+                    let at = if to > from { to - 1 } else { to };
+                    p.tracks.insert(at.min(p.tracks.len()), t);
+                }
+            }
+        }
+        self.spawn(move |api| {
+            if let Err(e) = api.call("PUT", &format!("/playlists/{playlist_id}/items"), Some(json!({"range_start": from, "insert_before": to, "range_length": 1}))) {
+                api.toast(format!("Sıra değiştirilemedi: {e}"));
+                api.store.lock().unwrap().pages.remove(&key);
+            }
+        });
+    }
+
+    /// "Radio" substitute: the artist's top tracks, tracks from the same
+    /// genres and from their recent releases, shuffled into one queue.
+    pub fn artist_mix(self: &Arc<Self>, artist_id: String, name: String) {
+        self.toast(format!("“{name}” karışımı hazırlanıyor…"));
+        self.spawn(move |api| {
+            let mut uris: Vec<String> = Vec::new();
+            fn push(uris: &mut Vec<String>, v: &Value, path: &str) {
+                if let Some(a) = v.pointer(path).and_then(|x| x.as_array()) {
+                    for t in a {
+                        if let Some(u) = t["uri"].as_str() {
+                            if u.starts_with("spotify:track:") && !uris.iter().any(|x| x == u) {
+                                uris.push(u.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(v) = api.get(&format!("/artists/{artist_id}/top-tracks")) {
+                push(&mut uris, &v, "/tracks");
+            }
+            let top_n = uris.len();
+            if let Ok(a) = api.get(&format!("/artists/{artist_id}")) {
+                let genres: Vec<String> = a["genres"].as_array().map(|g| g.iter().filter_map(|x| x.as_str().map(String::from)).take(3).collect()).unwrap_or_default();
+                for g in genres {
+                    for off in [0, 10] {
+                        if let Ok(v) = api.get(&format!("/search?type=track&limit=10&offset={off}&q={}", enc(&format!("genre:\"{g}\"")))) {
+                            push(&mut uris, &v, "/tracks/items");
+                        }
+                    }
+                }
+            }
+            if uris.len() < 25 {
+                if let Ok(v) = api.get(&format!("/artists/{artist_id}/albums?include_groups=album,single&limit=6")) {
+                    let ids: Vec<String> = v["items"].as_array().map(|a| a.iter().filter_map(|x| x["id"].as_str().map(String::from)).collect()).unwrap_or_default();
+                    for id in ids {
+                        if let Ok(t) = api.get(&format!("/albums/{id}/tracks?limit=8")) {
+                            push(&mut uris, &t, "/items");
+                        }
+                    }
+                }
+            }
+            if uris.is_empty() {
+                api.toast("Karışım için şarkı bulunamadı".into());
+                return;
+            }
+            // shuffle everything after a couple of the artist's own hits
+            let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7) | 1;
+            let mut rnd = |n: usize| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed % n as u64) as usize
+            };
+            let keep = top_n.min(2);
+            let tail = &mut uris[keep..];
+            for i in (1..tail.len()).rev() {
+                let j = rnd(i + 1);
+                tail.swap(i, j);
+            }
+            uris.truncate(80);
+            api.toast(format!("“{name}” karışımı · {} şarkı", uris.len()));
+            api.play_uris(uris, 0);
         });
     }
 

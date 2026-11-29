@@ -328,12 +328,17 @@ fn message(ui: &egui::Ui, rect: Rect, text: &str) {
 
 /// Draws the lyrics in `rect`. Returns Some(ms) when a synced line was clicked.
 pub fn draw(ui: &mut egui::Ui, rect: Rect, state: &LyricsState, pos_ms: f64, accent: [f32; 3]) -> Option<f64> {
+    draw_sized(ui, rect, state, pos_ms, accent, 26.0)
+}
+
+/// Same as `draw` with a custom line size (full-screen lyrics use ~40).
+pub fn draw_sized(ui: &mut egui::Ui, rect: Rect, state: &LyricsState, pos_ms: f64, accent: [f32; 3], size: f32) -> Option<f64> {
     match state {
         LyricsState::Loading => message(ui, rect, "Sözler yükleniyor…"),
         LyricsState::NotFound => message(ui, rect, "Bu şarkı için söz bulunamadı"),
         LyricsState::Instrumental => message(ui, rect, "Enstrümantal"),
         LyricsState::Plain(text) => draw_plain(ui, rect, text),
-        LyricsState::Synced(lines) => return draw_synced(ui, rect, lines, pos_ms, accent),
+        LyricsState::Synced(lines) => return draw_synced(ui, rect, lines, pos_ms, accent, size),
     }
     None
 }
@@ -355,15 +360,15 @@ fn draw_plain(ui: &mut egui::Ui, rect: Rect, text: &str) {
     });
 }
 
-fn draw_synced(ui: &mut egui::Ui, rect: Rect, lines: &Arc<Vec<(u64, String)>>, pos_ms: f64, accent: [f32; 3]) -> Option<f64> {
+fn draw_synced(ui: &mut egui::Ui, rect: Rect, lines: &Arc<Vec<(u64, String)>>, pos_ms: f64, accent: [f32; 3], size: f32) -> Option<f64> {
     if lines.is_empty() {
         message(ui, rect, "Bu şarkı için söz bulunamadı");
         return None;
     }
     let pad_x = 24.0;
-    let gap = 16.0;
+    let gap = size * 0.6;
     let w = (rect.width() - pad_x * 2.0).max(40.0);
-    let font = f_semi(26.0);
+    let font = if size > 30.0 { f_serif(size) } else { f_semi(size) };
 
     // Current line = last line whose time has passed (None before the first).
     let pos = pos_ms.max(0.0) as u64;

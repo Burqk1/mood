@@ -27,6 +27,9 @@ Resmi Spotify uygulamasına göre yaklaşık 5 kat az RAM kullanır ve 7 kat hı
 - Senkron şarkı sözleri (LRCLIB), Jam ile birlikte dinleme, cihaz seçici
 - Uyku zamanlayıcısı, Windows medya tuşları ve ses paneli, Discord “Dinliyor” durumu
 - Komut paleti (Ctrl+K), mini oynatıcı, Liquid Glass shader
+- Gerçek görselleştirici (Windows ses çıkışından spektrum), ses çıkışı seçici, kayıpsız ses seviyesi modu (Soloist %100)
+- Yumuşak geçiş, sanatçı karışımı, tam ekran şarkı sözleri, listede sürükle-bırak sıralama
+- Podcast'ler, dinleme istatistikleri, Last.fm scrobble, sistem tepsisi ve Windows ile başlatma
 
 ## Performans (aynı bilgisayar)
 

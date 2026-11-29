@@ -134,6 +134,45 @@ impl App {
                 };
             }
 
+            // 5 — Last.fm (optional)
+            let st_l = self.lastfm.status();
+            let connected = matches!(st_l, crate::lastfm::LfmStatus::Connected(_));
+            step_head(ui, "5", "Last.fm (isteğe bağlı)", connected, accent);
+            let line = match &st_l {
+                crate::lastfm::LfmStatus::Connected(u) => format!("Bağlı: {u} · dinlediklerin Last.fm'e işleniyor{}", if self.lastfm.enabled() { "" } else { " (duraklatıldı)" }),
+                crate::lastfm::LfmStatus::Authorizing => "Tarayıcıda Last.fm iznini onayla…".to_string(),
+                crate::lastfm::LfmStatus::Error(e) => format!("Hata: {e}"),
+                _ => "last.fm/api/account/create adresinden bir API hesabı aç, API key ve shared secret'ı buraya gir.".to_string(),
+            };
+            para(ui, &line);
+            let (r, _) = ui.allocate_exact_size(Vec2::new(760.0f32.min(ui.available_width()), 46.0), Sense::hover());
+            if connected {
+                let b = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top() + 4.0), Vec2::new(170.0, 38.0));
+                if button(ui, "lfm-off", b, "Bağlantıyı kes", false, true) {
+                    self.lastfm.disconnect();
+                }
+                let b2 = Rect::from_min_size(Pos2::new(b.right() + 10.0, b.top()), Vec2::new(200.0, 38.0));
+                let on = self.lastfm.enabled();
+                if button(ui, "lfm-en", b2, if on { "İşlemeyi duraklat" } else { "İşlemeyi sürdür" }, false, true) {
+                    self.lastfm.set_enabled(!on);
+                }
+            } else {
+                let fw = ((r.width() - 38.0 - 130.0 - 20.0) / 2.0).max(150.0);
+                let f1 = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top() + 4.0), Vec2::new(fw, 38.0));
+                let f2 = Rect::from_min_size(Pos2::new(f1.right() + 10.0, f1.top()), Vec2::new(fw, 38.0));
+                for (f, text, hint) in [(f1, &mut self.lfm_key, "API key"), (f2, &mut self.lfm_secret, "Shared secret")] {
+                    ui.painter().rect_filled(f, 19.0, Color32::from_white_alpha(24));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(f.shrink2(Vec2::new(16.0, 10.0))));
+                    child.add(egui::TextEdit::singleline(text).hint_text(hint).password(hint == "Shared secret").font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+                }
+                let b = Rect::from_min_size(Pos2::new(f2.right() + 10.0, f1.top()), Vec2::new(130.0, 38.0));
+                let ok = self.lfm_key.trim().len() == 32 && self.lfm_secret.trim().len() == 32;
+                if button(ui, "lfm-go", b, "Bağlan", true, ok) {
+                    self.lastfm.connect(self.lfm_key.trim(), self.lfm_secret.trim());
+                    self.lfm_secret.clear();
+                }
+            }
+
             if !self.setup_msg.is_empty() {
                 ui.add_space(14.0);
                 let g = wrapped(ui, &self.setup_msg, f_semi(14.0), accent.gamma_multiply(1.2), 720.0, 3);

@@ -4,16 +4,22 @@
 
 #![windows_subsystem = "windows"]
 
+mod audio;
 mod cover;
 mod discord;
 mod extras;
 mod glass;
 mod images;
+mod lastfm;
 mod lyrics;
 mod menus;
+mod podcasts;
+mod settings;
 mod setup;
 mod smtc;
 mod soloist;
+mod stats;
+mod tray;
 mod views;
 mod webapi;
 
@@ -65,6 +71,9 @@ pub fn f_mono(s: f32) -> FontId {
 pub fn f_icon(s: f32) -> FontId {
     FontId::new(s, FontFamily::Name("icons".into()))
 }
+
+/// set when the user really quits (tray "Çıkış"): close is not turned into hide
+pub static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub const WHITE: Color32 = Color32::WHITE;
 pub fn dim() -> Color32 {
@@ -129,6 +138,26 @@ fn install_fonts(ctx: &egui::Context) {
         s.visuals.panel_fill = Color32::TRANSPARENT;
         s.spacing.scroll.bar_width = 6.0;
         s.spacing.scroll.floating = true;
+        // context menus / popups: dark glass panel, soft shadow, roomy rows
+        s.visuals.window_fill = Color32::from_rgb(29, 28, 34);
+        s.visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(34));
+        s.visuals.menu_corner_radius = egui::CornerRadius::same(14);
+        s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(130) };
+        s.spacing.menu_margin = egui::Margin::same(7);
+        s.spacing.button_padding = Vec2::new(12.0, 8.0);
+        s.spacing.menu_width = 230.0;
+        s.spacing.item_spacing.y = 1.0;
+        s.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(22));
+        for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active, &mut s.visuals.widgets.open] {
+            w.corner_radius = egui::CornerRadius::same(9);
+            w.bg_stroke = egui::Stroke::NONE;
+            w.expansion = 0.0;
+        }
+        s.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        s.visuals.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(22);
+        s.visuals.widgets.active.weak_bg_fill = Color32::from_white_alpha(34);
+        s.visuals.widgets.open.weak_bg_fill = Color32::from_white_alpha(22);
+        s.text_styles.insert(egui::TextStyle::Button, f_semi(13.5));
     });
 }
 
@@ -155,6 +184,8 @@ pub enum View {
     Now,
     Jam,
     Setup,
+    Show(String),
+    Stats,
 }
 
 /// Work collected while drawing (the store lock is held then) and run after.
@@ -172,6 +203,8 @@ pub enum Act {
     Copy(String),
     Pop(menus::Pop),
     Dialog(menus::Dialog),
+    Reorder(String, usize, usize),
+    ArtistMix(String, String),
 }
 
 pub struct App {
@@ -227,6 +260,24 @@ pub struct App {
     setup_key: String,
     setup_client: String,
     setup_msg: String,
+    settings: settings::Settings,
+    fade: Option<menus::FadeSt>,
+    /// playlist row being dragged and where it would land
+    drag_row: Option<usize>,
+    drag_to: Option<usize>,
+    lyrics_full: bool,
+    started_hidden: bool,
+    analyzer: audio::Analyzer,
+    analyzer_on: bool,
+    levels: audio::Levels,
+    out_devices: Vec<audio::Device>,
+    sys_vol: f32,
+    sys_vol_at: Instant,
+    podcasts: Arc<podcasts::Podcasts>,
+    lastfm: lastfm::LastFm,
+    lfm_key: String,
+    lfm_secret: String,
+    stats: Option<stats::Stats>,
 }
 
 impl App {
@@ -234,9 +285,52 @@ impl App {
         install_fonts(&cc.egui_ctx);
         let gl = cc.gl.as_ref().expect("glow");
         let g = glass::Gl::new(gl).unwrap_or_else(|e| panic!("shader: {e}"));
+        let engine = soloist::start(cc.egui_ctx.clone());
+        let api_for_pods = Api::new(cc.egui_ctx.clone());
+        {
+            let eng = engine.clone();
+            let ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                let tray = tray::Tray::start(ctx.clone());
+                let mut last_tip = String::new();
+                loop {
+                    std::thread::sleep(Duration::from_millis(120));
+                    if QUIT.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let (playing, tip) = {
+                        let s = eng.state.lock().unwrap();
+                        (s.playing(), s.track.as_ref().map(|t| format!("{} — {}", t.name, t.artists)).unwrap_or_default())
+                    };
+                    if tip != last_tip {
+                        tray.set_tooltip(&tip);
+                        last_tip = tip;
+                    }
+                    tray.set_playing(playing);
+                    for e in tray.poll() {
+                        match e {
+                            tray::TrayEvent::Toggle => eng.cmd(if playing { "pause" } else { "play" }),
+                            tray::TrayEvent::Next => eng.cmd("skip_next"),
+                            tray::TrayEvent::Prev => eng.cmd("skip_prev"),
+                            tray::TrayEvent::Show => {
+                                tray::show_window();
+                                ctx.request_repaint();
+                            }
+                            tray::TrayEvent::Quit => {
+                                QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+                                tray::show_window();
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                ctx.request_repaint();
+                            }
+                        }
+                    }
+                }
+                drop(tray);
+            });
+        }
         App {
-            engine: soloist::start(cc.egui_ctx.clone()),
-            api: Api::new(cc.egui_ctx.clone()),
+            engine,
+            api: api_for_pods.clone(),
             images: images::Images::new(cc.egui_ctx.clone()),
             gl: Arc::new(Mutex::new(g)),
             upload: Arc::new(Mutex::new(None)),
@@ -282,6 +376,27 @@ impl App {
             setup_key: String::new(),
             setup_client: String::new(),
             setup_msg: String::new(),
+            settings: settings::Settings::load(),
+            fade: None,
+            drag_row: None,
+            drag_to: None,
+            lyrics_full: false,
+            started_hidden: false,
+            analyzer: {
+                let a = audio::Analyzer::start();
+                a.set_device(settings::Settings::load().audio_device);
+                a
+            },
+            analyzer_on: false,
+            levels: audio::Levels::default(),
+            out_devices: Vec::new(),
+            sys_vol: 0.5,
+            sys_vol_at: Instant::now() - Duration::from_secs(10),
+            podcasts: Arc::new(podcasts::Podcasts::new(api_for_pods.clone(), cc.egui_ctx.clone())),
+            lastfm: lastfm::LastFm::start(),
+            lfm_key: String::new(),
+            lfm_secret: String::new(),
+            stats: Some(stats::Stats::new(cc.egui_ctx.clone())),
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -330,6 +445,8 @@ impl App {
                 }
                 Act::Pop(p) => self.open_pop(p),
                 Act::Dialog(d) => self.dialog = Some(d),
+                Act::Reorder(id, from, to) => self.api.reorder(id, from, to),
+                Act::ArtistMix(id, name) => self.api.artist_mix(id, name),
             }
         }
     }
@@ -385,6 +502,19 @@ pub fn icon_btn(ui: &mut egui::Ui, id: &str, c: Pos2, r: f32, glyph: &str, size:
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
+/// Menu row text: icon glyph + label.
+pub fn mi_text(icon: &str, label: &str) -> egui::text::LayoutJob {
+    let mut j = egui::text::LayoutJob::default();
+    j.append(icon, 0.0, egui::TextFormat { font_id: f_icon(13.0), color: dim(), valign: egui::Align::Center, ..Default::default() });
+    j.append(label, 12.0, egui::TextFormat { font_id: f_semi(13.5), color: WHITE, valign: egui::Align::Center, ..Default::default() });
+    j
+}
+
+/// Context-menu row with an icon.
+pub fn mi(ui: &mut egui::Ui, icon: &str, label: &str) -> bool {
+    ui.add(egui::Button::new(mi_text(icon, label)).min_size(Vec2::new(214.0, 0.0))).clicked()
+}
+
 /// Small frosted play disc shown on hovered cards/tiles.
 pub fn play_btn(ui: &mut egui::Ui, id: &str, c: Pos2, r: f32, _accent: Color32, playing: bool) -> bool {
     let rect = Rect::from_center_size(c, Vec2::splat(r * 2.0));
@@ -437,7 +567,35 @@ pub fn kicker(ui: &egui::Ui, text: &str, size: f32, col: Color32) -> Arc<egui::G
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
-/// Dot-matrix level meter (decorative: Soloist exposes no audio samples).
+/// Dot-matrix meter driven by the loopback spectrum (6 columns × 4 rows).
+pub fn vu_bands(p: &egui::Painter, origin: Pos2, bands: &[f32; 32], col: Color32) {
+    let (cols, rows, step) = (6usize, 4, 4.5);
+    for c in 0..cols {
+        let a = c * 32 / cols;
+        let b = ((c + 1) * 32 / cols).max(a + 1);
+        let v = bands[a..b].iter().cloned().fold(0.0f32, f32::max);
+        let lvl = (v.clamp(0.0, 1.0) * rows as f32).round() as i32;
+        for r in 0..rows {
+            let pos = origin + Vec2::new(c as f32 * step, -(r as f32) * step);
+            p.circle_filled(pos, 1.25, if r < lvl { col } else { Color32::from_white_alpha(34) });
+        }
+    }
+}
+
+/// Thin spectrum bars (now playing).
+pub fn spectrum(p: &egui::Painter, rect: Rect, bands: &[f32; 32], col: Color32) {
+    let n = bands.len() as f32;
+    let gap = 3.0;
+    let w = ((rect.width() - gap * (n - 1.0)) / n).max(1.0);
+    for (i, b) in bands.iter().enumerate() {
+        let h = (b.clamp(0.0, 1.0) * rect.height()).max(2.0);
+        let x = rect.left() + i as f32 * (w + gap);
+        let r = Rect::from_min_max(Pos2::new(x, rect.bottom() - h), Pos2::new(x + w, rect.bottom()));
+        p.rect_filled(r, w / 2.0, col.gamma_multiply(0.55 + 0.45 * b.clamp(0.0, 1.0)));
+    }
+}
+
+/// Dot-matrix level meter (idle state / fallback without loopback).
 pub fn vu(p: &egui::Painter, origin: Pos2, t: f32, playing: bool, col: Color32) {
     let (cols, rows, step) = (6, 4, 4.5);
     for c in 0..cols {
@@ -514,11 +672,33 @@ impl App {
         ui.painter().text(Pos2::new(track_r.left() - 10.0, track_r.center().y), Align2::RIGHT_CENTER, fmt_ms(shown), f_mono(11.0), dim());
         ui.painter().text(Pos2::new(track_r.right() + 10.0, track_r.center().y), Align2::LEFT_CENTER, fmt_ms(dur), f_mono(11.0), dim());
 
-        let vol = self.vol_drag.unwrap_or(st.volume as f32 / 100.0);
-        if icon_btn(ui, "mute", Pos2::new(vol_track.left() - 22.0, vol_track.center().y), 15.0, if vol <= 0.001 { I_MUTE } else { I_VOLUME }, 15.0, dim()) {
-            self.engine.cmd_with("set_volume", json!({"volume": if st.volume == 0 { 40 } else { 0 }}));
+        let bp = self.settings.bitperfect;
+        let dev = self.settings.audio_device.clone();
+        let vol = self.vol_drag.unwrap_or(if bp { self.sys_vol } else { st.volume as f32 / 100.0 });
+        if icon_btn(ui, "mute", Pos2::new(vol_track.left() - 22.0, vol_track.center().y), 15.0, if vol <= 0.001 { I_MUTE } else { I_VOLUME }, 15.0, if bp { rgb(self.accent) } else { dim() }) {
+            if bp {
+                self.sys_vol = if self.sys_vol <= 0.001 { 0.4 } else { 0.0 };
+                audio::set_volume(dev.as_deref(), self.sys_vol);
+            } else {
+                self.engine.cmd_with("set_volume", json!({"volume": if st.volume == 0 { 40 } else { 0 }}));
+            }
         }
         let (vlive, vrel) = glass_slider(ui, "vol", vol_track, vol);
+        if bp {
+            if let Some(v) = vlive {
+                self.vol_drag = Some(v);
+                self.sys_vol = v;
+                audio::set_volume(dev.as_deref(), v);
+            }
+            if vrel {
+                if let Some(v) = self.vol_drag.or(vlive) {
+                    self.sys_vol = v;
+                    audio::set_volume(dev.as_deref(), v);
+                }
+                self.vol_drag = None;
+            }
+            return;
+        }
         if let Some(v) = vlive {
             self.vol_drag = Some(v);
             if self.last_vol_send.elapsed() > Duration::from_millis(120) {
@@ -579,7 +759,11 @@ impl App {
             let url = if t.cover_large.is_empty() { t.cover_small.clone() } else { t.cover_large.clone() };
             self.img(ui, &url, 160, art, 10.0);
             let t_now = self.t0.elapsed().as_secs_f32();
-            vu(ui.painter(), Pos2::new(art.right() + 15.0, art.bottom() - 4.0), t_now, st.playing() && self.live, rgb(self.accent).gamma_multiply(1.2));
+            if self.levels.active {
+                vu_bands(ui.painter(), Pos2::new(art.right() + 15.0, art.bottom() - 4.0), &self.levels.bands, rgb(self.accent).gamma_multiply(1.2));
+            } else {
+                vu(ui.painter(), Pos2::new(art.right() + 15.0, art.bottom() - 4.0), t_now, false, rgb(self.accent).gamma_multiply(1.2));
+            }
             let tw = bar.width() * 0.28 - 110.0;
             let g = wrapped(ui, &t.name, f_semi(15.0), WHITE, tw, 1);
             let title_w = g.size().x;
@@ -641,7 +825,7 @@ impl App {
         p.text(Pos2::new(side.left() + 50.0, side.top() + 33.0), Align2::LEFT_CENTER, "Müzik", f_serif(25.0), WHITE);
         p.line_segment([Pos2::new(side.right() + 2.0, side.top() + 16.0), Pos2::new(side.right() + 2.0, side.bottom() - 8.0)], egui::Stroke::new(1.0, Color32::from_white_alpha(22)));
 
-        let items: [(&str, &str, View); 4] = [(I_HOME, "Ana Sayfa", View::Home), (I_SEARCH, "Ara", View::Search), (I_LIBRARY, "Kütüphane", View::Library(self.lib_tab)), (menus::I_PEOPLE, "Jam", View::Jam)];
+        let items: [(&str, &str, View); 5] = [(I_HOME, "Ana Sayfa", View::Home), (I_SEARCH, "Ara", View::Search), (I_LIBRARY, "Kütüphane", View::Library(self.lib_tab)), (menus::I_PEOPLE, "Jam", View::Jam), (I_LIST, "İstatistik", View::Stats)];
         let mut y = side.top() + 68.0;
         for (i, (g, label, v)) in items.into_iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(side.left() + 10.0, y), Vec2::new(side.width() - 20.0, 40.0));
@@ -712,6 +896,7 @@ impl App {
         let list = Rect::from_min_max(Pos2::new(side.left() + 8.0, y), Pos2::new(side.right() - 8.0, list_bottom));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
         let liked_n = store.liked_total;
+        let uid = store.user_id.clone();
         let playlists = store.playlists.clone();
         drop(store);
         egui::ScrollArea::vertical().id_salt("side-list").auto_shrink([false, false]).show(&mut child, |ui| {
@@ -749,6 +934,9 @@ impl App {
                 ui.painter().galley(Pos2::new(a.right() + 12.0, r.top() + 9.0), g, WHITE);
                 let g = wrapped(ui, &pl.sub, f_reg(12.0), faint(), tw, 1);
                 ui.painter().galley(Pos2::new(a.right() + 12.0, r.top() + 29.0), g, WHITE);
+                let mut menu_acts = Vec::new();
+                views::card_menu(&resp, pl, &uid, true, &mut menu_acts);
+                self.acts.extend(menu_acts);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.acts.push(Act::Go(View::Open(Kind::Playlist, pl.id.clone())));
                 }
@@ -787,7 +975,9 @@ impl App {
         let tx = art.right() + 48.0;
         let tw = ca_right - 48.0 - tx;
         let mut y = art.top() + art.height() * 0.30;
-        if let Some(t) = &st.track {
+        if self.lyrics_full {
+            self.full_lyrics(ui, st, art, ca_right, bar);
+        } else if let Some(t) = &st.track {
             if !st.context.is_empty() {
                 let mut g = kicker(ui, &st.context.to_uppercase(), 11.0, Color32::from_white_alpha(160));
                 if g.size().x > tw {
@@ -809,7 +999,21 @@ impl App {
             if let Some(row) = st.current_row.clone() {
                 let liked = self.api.store.lock().unwrap().liked_set.contains(&row.uri);
                 if icon_btn(ui, "np-heart", Pos2::new(tx + 18.0, y + 48.0), 18.0, if liked { I_HEART } else { menus::I_HEART_OUT }, 18.0, if liked { rgb(self.accent) } else { WHITE }) {
-                    self.acts.push(Act::Like(row, !liked));
+                    self.acts.push(Act::Like(row.clone(), !liked));
+                }
+                let lr = Rect::from_min_size(Pos2::new(tx + 92.0, y + 30.0), Vec2::new(108.0, 36.0));
+                if pill_btn(ui, "np-lyr", lr, I_EXPAND, "Sözler", None) {
+                    self.lyrics_full = true;
+                }
+                if let Some((an, aid)) = row.artists.first().cloned().filter(|a| !a.1.is_empty()) {
+                    let mr = Rect::from_min_size(Pos2::new(lr.right() + 10.0, y + 30.0), Vec2::new(120.0, 36.0));
+                    if pill_btn(ui, "np-mix", mr, I_SHUFFLE, "Karışım", None) {
+                        self.acts.push(Act::ArtistMix(aid, an));
+                    }
+                }
+                if self.levels.active {
+                    let sr = Rect::from_min_size(Pos2::new(tx, y + 92.0), Vec2::new(tw.min(420.0), 46.0));
+                    spectrum(ui.painter(), sr, &self.levels.bands, rgb(self.accent).gamma_multiply(1.25));
                 }
                 let mp = Pos2::new(tx + 62.0, y + 48.0);
                 if icon_btn(ui, "np-more", mp, 18.0, menus::I_MORE, 17.0, if self.sleep.is_some() { rgb(self.accent) } else { WHITE }) {
@@ -890,6 +1094,13 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(s) = self.stats.as_mut() {
+            s.flush();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         unsafe {
@@ -926,6 +1137,17 @@ impl eframe::App for App {
                 self.accent_fade = None;
             } else {
                 ctx.request_repaint();
+            }
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) && self.settings.close_to_tray && !QUIT.load(std::sync::atomic::Ordering::Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            tray::hide_window();
+        }
+        if !self.started_hidden && self.titlebar_done {
+            self.started_hidden = true;
+            if tray::started_with_tray_flag() {
+                tray::hide_window();
             }
         }
 
@@ -969,6 +1191,26 @@ impl eframe::App for App {
 
         // keyboard (only when no text field has focus)
         self.tick_sleep(&st);
+        self.tick_fade(&st);
+        if let Some(s) = self.stats.as_mut() {
+            s.tick(&st);
+        }
+        let want_an = self.settings.visualizer && self.live && st.playing() && !self.mini;
+        if want_an != self.analyzer_on {
+            self.analyzer_on = want_an;
+            self.analyzer.set_running(want_an);
+        }
+        self.levels = if want_an { self.analyzer.levels() } else { audio::Levels::default() };
+        if self.settings.bitperfect && self.live && self.vol_drag.is_none() && self.sys_vol_at.elapsed() > Duration::from_secs(1) {
+            self.sys_vol_at = Instant::now();
+            if let Some(v) = audio::get_volume(self.settings.audio_device.as_deref()) {
+                self.sys_vol = v;
+            }
+        }
+        match &st.track {
+            Some(t) => self.lastfm.update(&t.uri, &t.name, &t.artists, &t.album, t.duration_ms, st.playing(), st.position_ms()),
+            None => self.lastfm.update("", "", "", "", 0.0, false, 0.0),
+        }
         let modal = self.pop.is_some() || self.dialog.is_some();
         if ctx.input(|i| i.modifiers.alt && i.modifiers.shift && i.key_pressed(Key::B)) {
             if let Some(row) = st.current_row.clone() {
@@ -1008,6 +1250,9 @@ impl eframe::App for App {
             let avail_h = bar.top() - ca.top() - 110.0;
             let size = avail_h.min(ca.width() * 0.44).max(140.0);
             let mut art = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 72.0 + (avail_h - size) / 2.0), Vec2::splat(size));
+            if self.lyrics_full {
+                art = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 66.0), Vec2::splat(112.0));
+            }
             if let Some((from, t0)) = self.np_from {
                 let k = (t0.elapsed().as_secs_f32() / 0.42).min(1.0);
                 let e = 1.0 - (1.0 - k).powi(3);
@@ -1109,6 +1354,8 @@ impl eframe::App for App {
         }
         // repaint budget: animated only when focused; minimised = event driven only
         if minimized {
+        } else if self.analyzer_on {
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else if st.playing() && !self.mini && self.live {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else if self.seek_drag.is_some() || self.vol_drag.is_some() {

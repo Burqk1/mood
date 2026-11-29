@@ -1,0 +1,55 @@
+//! Small persisted preferences (%APPDATA%\muzik\settings.json).
+
+use serde_json::{json, Value};
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// fade out the last seconds of a track and fade the next one in
+    pub fade: bool,
+    /// keep Soloist at 100% and drive the Windows endpoint volume instead
+    pub bitperfect: bool,
+    /// WASAPI endpoint id passed to Soloist with --audio-device (None = default)
+    pub audio_device: Option<String>,
+    pub close_to_tray: bool,
+    /// real spectrum/VU from WASAPI loopback
+    pub visualizer: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true }
+    }
+}
+
+fn path() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("muzik").join("settings.json")
+}
+
+impl Settings {
+    pub fn load() -> Settings {
+        let d = Settings::default();
+        let Some(v) = std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) else { return d };
+        Settings {
+            fade: v["fade"].as_bool().unwrap_or(d.fade),
+            bitperfect: v["bitperfect"].as_bool().unwrap_or(d.bitperfect),
+            audio_device: v["audio_device"].as_str().filter(|s| !s.is_empty()).map(String::from),
+            close_to_tray: v["close_to_tray"].as_bool().unwrap_or(d.close_to_tray),
+            visualizer: v["visualizer"].as_bool().unwrap_or(d.visualizer),
+        }
+    }
+
+    pub fn save(&self) {
+        let v = json!({
+            "fade": self.fade,
+            "bitperfect": self.bitperfect,
+            "audio_device": self.audio_device.clone().unwrap_or_default(),
+            "close_to_tray": self.close_to_tray,
+            "visualizer": self.visualizer,
+        });
+        let p = path();
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, v.to_string());
+    }
+}

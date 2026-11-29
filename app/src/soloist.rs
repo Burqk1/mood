@@ -98,6 +98,7 @@ impl State {
     }
 }
 
+#[derive(Clone)]
 pub struct Engine {
     pub state: Arc<Mutex<State>>,
     tx: Sender<Value>,
@@ -236,8 +237,13 @@ fn spawn_soloist() -> Result<(), String> {
     if !exe.exists() {
         return Err(format!("soloist.exe bulunamadı: {}", exe.display()));
     }
+    let mut args: Vec<String> = ["-n", device_name(), "--ws", WS_ADDR, "--cache-size", "500"].iter().map(|s| s.to_string()).collect();
+    if let Some(d) = crate::settings::Settings::load().audio_device {
+        args.push("--audio-device".into());
+        args.push(d);
+    }
     std::process::Command::new(&exe)
-        .args(["-n", device_name(), "--ws", WS_ADDR, "--cache-size", "500"])
+        .args(&args)
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
