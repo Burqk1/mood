@@ -53,6 +53,7 @@ pub struct QueueItem {
     pub artists: String,
     pub source: String,
     pub row: Option<crate::webapi::TrackRow>,
+    pub uri: String,
 }
 
 #[derive(Clone, Default)]
@@ -475,6 +476,7 @@ fn apply(s: &mut State, v: &Value) {
                             name: name_of(&q["item"]),
                             artists: artists_of(&q["item"]),
                             source: q["source"].as_str().unwrap_or("").to_string(),
+                            uri: q["item"]["uri"].as_str().unwrap_or("").to_string(),
                             row: row_of(&q["item"]),
                         })
                         .collect()

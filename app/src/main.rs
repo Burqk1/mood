@@ -1318,7 +1318,18 @@ impl App {
                     jump = Some(qi);
                 }
                 let art = Rect::from_min_size(Pos2::new(q.left() + 22.0, yy), Vec2::splat(44.0));
-                match it.row.as_ref().map(|r| r.image.clone()).filter(|u| !u.is_empty()) {
+                // undecorated queue entries: fill in from the Web API
+                let meta = if it.name.is_empty() || it.row.as_ref().is_none_or(|r| r.image.is_empty()) {
+                    let u = if it.uri.is_empty() { it.row.as_ref().map(|r| r.uri.clone()).unwrap_or_default() } else { it.uri.clone() };
+                    self.api.track_meta(&u)
+                } else {
+                    None
+                };
+                let (name, artists) = match &meta {
+                    Some(m) if it.name.is_empty() => (m.name.clone(), m.artist_names()),
+                    _ => (it.name.clone(), it.artists.clone()),
+                };
+                match it.row.as_ref().map(|r| r.image.clone()).filter(|u| !u.is_empty()).or_else(|| meta.as_ref().map(|m| m.image.clone()).filter(|u| !u.is_empty())) {
                     Some(u) => self.img(ui, &u, 96, art, 7.0),
                     None => {
                         ui.painter().rect_filled(art, 7.0, Color32::from_white_alpha(16));
@@ -1327,9 +1338,9 @@ impl App {
                 }
                 let tx = art.right() + 12.0;
                 let tw = q.right() - 22.0 - tx;
-                let g = wrapped(ui, &it.name, f_semi(14.5), WHITE, tw, 1);
+                let g = wrapped(ui, if name.is_empty() { "Yükleniyor…" } else { &name }, f_semi(14.5), if name.is_empty() { faint() } else { WHITE }, tw, 1);
                 ui.painter().galley(Pos2::new(tx, yy + 3.0), g, WHITE);
-                let g = wrapped(ui, &it.artists, f_reg(12.5), dim(), tw, 1);
+                let g = wrapped(ui, &artists, f_reg(12.5), dim(), tw, 1);
                 ui.painter().galley(Pos2::new(tx, yy + 24.0), g, WHITE);
                 if it.source == "queue" {
                     ui.painter().circle_filled(Pos2::new(q.left() + 13.0, art.center().y), 3.0, rgb(self.accent));
@@ -1340,7 +1351,7 @@ impl App {
                 // context items: start the context at that track (keeps the rest of the list);
                 // queue items: skip forward to it
                 let it = &st.upcoming[qi];
-                let uri = it.row.as_ref().map(|r| r.uri.clone()).unwrap_or_default();
+                let uri = it.row.as_ref().map(|r| r.uri.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| it.uri.clone());
                 if it.source != "queue" && !st.context_uri.is_empty() && !uri.is_empty() {
                     self.acts.push(Act::PlayCtx(st.context_uri.clone(), Some(uri)));
                 } else {

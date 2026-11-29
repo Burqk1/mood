@@ -244,6 +244,11 @@ fn explicit_set() -> &'static Mutex<std::collections::HashSet<String>> {
     S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
+fn meta_cache() -> &'static Mutex<HashMap<String, Option<TrackRow>>> {
+    static S: std::sync::OnceLock<Mutex<HashMap<String, Option<TrackRow>>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
 /// When a liked/playlist track was added (unix seconds).
 pub fn added_at(uri: &str) -> Option<i64> {
     added_map().lock().ok()?.get(uri).copied()
@@ -998,6 +1003,31 @@ impl Api {
             }
             Err(e) => api.toast(format!("Liste oluşturulamadı: {e}")),
         });
+    }
+
+    /// Track metadata for a bare URI (queue items Soloist has not decorated yet).
+    /// Returns the cached row; the first call starts a background fetch.
+    pub fn track_meta(self: &Arc<Self>, uri: &str) -> Option<TrackRow> {
+        let id = uri.strip_prefix("spotify:track:")?.to_string();
+        {
+            let mut c = meta_cache().lock().ok()?;
+            match c.get(uri) {
+                Some(v) => return v.clone(),
+                None => {
+                    c.insert(uri.to_string(), None);
+                }
+            }
+        }
+        let uri = uri.to_string();
+        self.spawn(move |api| {
+            if let Ok(v) = api.get(&format!("/tracks/{id}?market=from_token")) {
+                if let Some(r) = track_of(&v) {
+                    meta_cache().lock().unwrap().insert(uri, Some(r));
+                    api.ctx.request_repaint();
+                }
+            }
+        });
+        None
     }
 
     /// All track URIs of a playlist / album / liked songs (capped).
