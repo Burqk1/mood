@@ -964,10 +964,10 @@ impl Mixes {
         let ch = cw + 64.0;
         let total = cw * 5.0 + gap * 4.0;
         egui::ScrollArea::horizontal().id_salt("mixes-row").auto_shrink([false, true]).show(ui, |ui| {
-            let (row, _) = ui.allocate_exact_size(Vec2::new(total.max(w), ch + 10.0), Sense::hover());
+            let (row, _) = ui.allocate_exact_size(Vec2::new(total.max(w), ch + 36.0), Sense::hover());
             let t = ui.input(|i| i.time) as f32;
             for (i, (kind, count, urls)) in cards.iter().enumerate() {
-                let r = Rect::from_min_size(row.min + Vec2::new(i as f32 * (cw + gap), 6.0), Vec2::new(cw, ch));
+                let r = Rect::from_min_size(row.min + Vec2::new(2.0 + i as f32 * (cw + gap), 14.0), Vec2::new(cw, ch));
                 if !ui.is_rect_visible(r) {
                     continue;
                 }
@@ -977,12 +977,14 @@ impl Mixes {
                 let hue = kind.hue(accent);
                 tinted_shadow(ui.painter(), art, 14.0, hue, 0.5 + 0.5 * lift);
                 let p = ui.painter();
-                p.rect_filled(art, 14.0, Color32::from_rgb(hue.r() / 4 + 12, hue.g() / 4 + 10, hue.b() / 4 + 16));
+                if urls.is_empty() {
+                    p.rect_filled(art, 14.0, Color32::from_rgb(hue.r() / 4 + 12, hue.g() / 4 + 10, hue.b() / 4 + 16));
+                }
                 if urls.len() >= 4 {
                     let s = (cw - 3.0) / 2.0;
                     for (j, u) in urls.iter().take(4).enumerate() {
                         let o = Vec2::new((j % 2) as f32 * (s + 3.0), (j / 2) as f32 * (s + 3.0));
-                        img(ui, u, Rect::from_min_size(art.min + o, Vec2::splat(s)), if j == 0 || j == 3 { 12.0 } else { 6.0 });
+                        img(ui, u, Rect::from_min_size(art.min + o, Vec2::splat(s)), 9.0);
                     }
                 } else if let Some(u) = urls.first() {
                     img(ui, u, art, 14.0);

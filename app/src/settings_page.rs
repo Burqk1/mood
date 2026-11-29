@@ -41,7 +41,7 @@ fn row(ui: &mut egui::Ui, id: &str, label: &str, hint: &str) -> (Rect, egui::Res
 fn switch(ui: &egui::Ui, r: Rect, on: bool, accent: Color32, id: &str) {
     let t = ui.ctx().animate_bool_with_time(egui::Id::new(("sw", id)), on, 0.16);
     let track = Rect::from_center_size(Pos2::new(r.right() - 40.0, r.center().y), Vec2::new(46.0, 26.0));
-    let off = Color32::from_white_alpha(40);
+    let off = Color32::from_white_alpha(70);
     let col = Color32::from_rgba_unmultiplied(
         (off.r() as f32 + (accent.r() as f32 - off.r() as f32) * t) as u8,
         (off.g() as f32 + (accent.g() as f32 - off.g() as f32) * t) as u8,
@@ -49,6 +49,7 @@ fn switch(ui: &egui::Ui, r: Rect, on: bool, accent: Color32, id: &str) {
         (off.a() as f32 + (255.0 - off.a() as f32) * t) as u8,
     );
     ui.painter().rect_filled(track, 13.0, col);
+    ui.painter().rect_stroke(track, 13.0, egui::Stroke::new(1.0, Color32::from_white_alpha((40.0 * (1.0 - t)) as u8)), egui::StrokeKind::Inside);
     let x = track.left() + 13.0 + (track.width() - 26.0) * t;
     ui.painter().circle_filled(Pos2::new(x, track.center().y + 1.0), 11.0, Color32::from_black_alpha(50));
     ui.painter().circle_filled(Pos2::new(x, track.center().y), 10.5, WHITE);

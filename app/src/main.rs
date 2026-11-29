@@ -323,6 +323,8 @@ pub struct App {
     setup_zip: Option<std::path::PathBuf>,
     setup_clip: Option<String>,
     np_leave: Option<Instant>,
+    np_alpha: f32,
+    np_layout_art: Rect,
     mixes: Arc<mixes::Mixes>,
     mixes_started: bool,
     /// liked page: show the "added" column; mood chip filter
@@ -457,6 +459,8 @@ impl App {
             setup_zip: None,
             setup_clip: None,
             np_leave: None,
+            np_alpha: 1.0,
+            np_layout_art: Rect::NOTHING,
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
             mixes_started: false,
             show_added: false,
@@ -1422,28 +1426,41 @@ impl eframe::App for App {
             if self.lyrics_full {
                 art = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 66.0), Vec2::splat(112.0));
             }
+            let smooth = |a: f32, b: f32, x: f32| {
+                let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+            self.np_layout_art = art; // text and buttons are laid out from the resting cover
+            // away = 0 at rest, 1 fully gone (content faded, glass off-screen, cover in the bar)
+            let mut away = 0.0f32;
+            let mut cover_k = 0.0f32;
             if let Some(t0) = self.np_leave {
-                let k = (t0.elapsed().as_secs_f32() / 0.36).min(1.0);
-                let e = k * k * k;
-                if self.bar_art.is_positive() {
-                    art = Rect::from_min_max(art.min.lerp(self.bar_art.min, e), art.max.lerp(self.bar_art.max, e));
-                }
+                let k = (t0.elapsed().as_secs_f32() / 0.46).min(1.0);
+                away = smooth(0.0, 0.55, k);
+                cover_k = smooth(0.1, 1.0, k);
                 if k >= 1.0 {
                     self.np_leave = None;
                     self.view = self.back.pop().unwrap_or(View::Home);
                 }
                 ctx.request_repaint();
             }
-            if let Some((from, t0)) = self.np_from {
-                let k = (t0.elapsed().as_secs_f32() / 0.42).min(1.0);
-                let e = 1.0 - (1.0 - k).powi(3);
-                art = Rect::from_min_max(from.min.lerp(art.min, e), from.max.lerp(art.max, e));
+            if let Some((_, t0)) = self.np_from {
+                let k = (t0.elapsed().as_secs_f32() / 0.5).min(1.0);
+                away = 1.0 - smooth(0.4, 1.0, k);
+                cover_k = 1.0 - smooth(0.0, 0.85, k);
                 if k >= 1.0 {
                     self.np_from = None;
                 } else {
                     ctx.request_repaint();
                 }
             }
+            let from = self.np_from.map(|f| f.0).unwrap_or(self.bar_art);
+            if cover_k > 0.0 && from.is_positive() {
+                art = Rect::from_min_max(art.min.lerp(from.min, cover_k), art.max.lerp(from.max, cover_k));
+            }
+            self.np_alpha = 1.0 - away;
+            let bar = bar.translate(Vec2::new(0.0, away * (bar.height() + 60.0)));
+            let queue = queue.map(|q| q.translate(Vec2::new(away * (q.width() + 40.0), 0.0)));
             let mut b = vec![[bar.center().x, bar.center().y, bar.width() / 2.0, bar.height() / 2.0]];
             let mut r = vec![22.0];
             if let Some(q) = queue {
@@ -1470,6 +1487,7 @@ impl eframe::App for App {
             mouse: ctx.input(|i| i.pointer.hover_pos()),
             time: self.t0.elapsed().as_secs_f32(),
             glass_only: false,
+            fixed_tint: self.settings.accent.is_some(),
         };
         *GLASS.lock().unwrap() = Some(GlassCtx { gl: self.gl.clone(), frame: frame.clone(), screen: rect });
         let gl = self.gl.clone();
@@ -1486,7 +1504,10 @@ impl eframe::App for App {
                 self.mini_view(ui, &st, art, card);
             }
         } else if np {
-            self.now_playing(ui, &st, rect, bar, queue, art);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            child.multiply_opacity(self.np_alpha);
+            let la = if self.np_layout_art.is_positive() { self.np_layout_art } else { art };
+            self.now_playing(&mut child, &st, rect, bar, queue, la);
         } else {
             self.sidebar(ui, side);
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(main));

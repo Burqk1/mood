@@ -22,7 +22,8 @@ uniform vec4 u_box[8];
 uniform float u_rad[8];
 uniform vec2 u_mouse;
 uniform float u_time;
-uniform int u_mode;        // 0 = whole scene, 1 = only the glass boxes (+ shadow) for popups
+uniform int u_mode;
+uniform int u_fixed;       // 1 = pinned theme colour drives the background        // 0 = whole scene, 1 = only the glass boxes (+ shadow) for popups
 
 const float REFR = 22.0;   // rim displacement (points)
 const float BEZEL = 20.0;  // rim width (points)
@@ -54,6 +55,19 @@ vec3 sat(vec3 c, float s) {
 }
 
 vec3 ambient(vec2 p) {
+    if (u_fixed == 1) {
+        // slow drifting glow of the chosen colour, same darkness as the cover ambient
+        vec2 uv = p / u_res;
+        vec2 c1 = vec2(0.25 + 0.05 * sin(u_time * 0.07), 0.2);
+        vec2 c2 = vec2(0.8, 0.85 + 0.05 * cos(u_time * 0.05));
+        float g = 0.75 * exp(-3.0 * dot(uv - c1, uv - c1)) + 0.45 * exp(-4.0 * dot(uv - c2, uv - c2));
+        vec3 c = u_accent * (0.10 + 0.22 * g);
+        float lum = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c *= min(1.0, 0.115 / max(lum, 1e-3));
+        vec2 v = uv - 0.5;
+        c *= 1.0 - 0.75 * dot(v, v);
+        return c + vec3(0.018, 0.018, 0.02);
+    }
     if (u_has_cover == 0) {
         vec2 uv = p / u_res;
         return mix(u_base * 0.9, u_base * 0.35, uv.y);
