@@ -411,11 +411,15 @@ impl Stats {
         if !counted {
             return;
         }
-        let line = serde_json::json!({
+        let mut line = serde_json::json!({
             "ts": ts, "uri": c.uri, "name": c.name, "artists": c.artists, "album": c.album,
             "album_id": c.album_id, "image": c.image, "ms": ms, "dur": c.dur.round() as u64, "ctx": c.ctx,
-        })
-        .to_string();
+        });
+        if crate::youtube::id_from_link(&c.uri).is_some() {
+            // (Spotify lines stay as they were)
+            line["src"] = "youtube".into();
+        }
+        let line = line.to_string();
         let e = Entry {
             ts,
             uri: self.intern.get(&c.uri),

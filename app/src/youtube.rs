@@ -718,6 +718,41 @@ pub fn video_id_from_url(q: &str) -> Option<String> {
     (id.len() == 11).then_some(id)
 }
 
+/// (artist, song title) of a video for lyrics, scrobbles and matching:
+/// "Artist - Title" uploads give both; otherwise the channel (without
+/// " - Topic") stands in for the artist. Packaging after "(", "[" or "|"
+/// ("(Official Video)", "[Lyrics]") is cut from the title.
+pub fn artist_title(title: &str, channel: &str) -> (String, String) {
+    let chan = clean_channel(channel);
+    let (artist, song) = match title.split_once(" - ") {
+        Some((a, b)) if !a.trim().is_empty() && !b.trim().is_empty() => (a.trim().to_string(), b.trim().to_string()),
+        _ => (chan, title.trim().to_string()),
+    };
+    let cut = song.split(['(', '[', '|']).next().unwrap_or(&song).trim();
+    let song = if cut.is_empty() { song.clone() } else { cut.to_string() };
+    (artist, song)
+}
+
+/// Watch link -> video id (the display uri of a YouTube track).
+pub fn id_from_link(uri: &str) -> Option<&str> {
+    uri.strip_prefix("https://www.youtube.com/watch?v=").filter(|id| id.len() == 11)
+}
+
+#[cfg(test)]
+mod meta_tests {
+    use super::*;
+    #[test]
+    fn artist_and_title_from_a_video() {
+        assert_eq!(artist_title("Serdar Ortaç - MESAFE (Official Video)", "Poll Production"), ("Serdar Ortaç".into(), "MESAFE".into()));
+        assert_eq!(artist_title("Kış Güneşi", "Tarkan - Topic"), ("Tarkan".into(), "Kış Güneşi".into()));
+        assert_eq!(artist_title("Gülümse [HD] | 1991", "Sezen Aksu"), ("Sezen Aksu".into(), "Gülümse".into()));
+        // a title that is only brackets is kept
+        assert_eq!(artist_title("(Live)", "X"), ("X".into(), "(Live)".into()));
+        assert_eq!(id_from_link("https://www.youtube.com/watch?v=F05Vugxb_c0"), Some("F05Vugxb_c0"));
+        assert_eq!(id_from_link("spotify:track:x"), None);
+    }
+}
+
 #[cfg(test)]
 mod url_tests {
     use super::video_id_from_url as f;

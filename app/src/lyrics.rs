@@ -46,7 +46,15 @@ impl Lyrics {
             }
             m.insert(uri.to_owned(), LyricsState::Loading);
         }
-        let (uri, name, artist, album) = (uri.to_owned(), name.to_owned(), artist.to_owned(), album.to_owned());
+        let (uri, mut name, mut artist, mut album) = (uri.to_owned(), name.to_owned(), artist.to_owned(), album.to_owned());
+        let mut duration_ms = duration_ms;
+        if crate::youtube::id_from_link(&uri).is_some() {
+            // a video: search with the song's artist/title, not the upload
+            // title; its length (intro, outro) says little about the song's
+            (artist, name) = crate::youtube::artist_title(&name, &artist);
+            album.clear();
+            duration_ms = 0.0;
+        }
         let map = self.map.clone();
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
@@ -146,6 +154,10 @@ fn fetch(name: &str, artist: &str, album: &str, duration_ms: f64) -> Result<Raw,
         return Ok(Raw::not_found());
     }
     let secs = (duration_ms / 1000.0).round();
+    if secs <= 0.0 {
+        // (exact lookup needs the length; go straight to the search)
+        return search(name, artist, secs);
+    }
     let mut url = format!("https://lrclib.net/api/get?track_name={}&artist_name={}", enc(name), enc(artist));
     if !album.is_empty() {
         url.push_str(&format!("&album_name={}", enc(album)));
@@ -160,7 +172,11 @@ fn fetch(name: &str, artist: &str, album: &str, duration_ms: f64) -> Result<Raw,
         }
     }
 
-    // Fallback: search, pick the first synced result within ±3 s.
+    search(name, artist, secs)
+}
+
+/// Search, pick the first synced result within ±3 s (any length when `secs` is 0).
+fn search(name: &str, artist: &str, secs: f64) -> Result<Raw, String> {
     let url = format!("https://lrclib.net/api/search?track_name={}&artist_name={}", enc(name), enc(artist));
     let Some(v) = get_json(&url)? else { return Ok(Raw::not_found()) };
     let Some(arr) = v.as_array() else { return Ok(Raw::not_found()) };
