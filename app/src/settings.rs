@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Settings {
     /// fade out the last seconds of a track and fade the next one in
     pub fade: bool,
@@ -25,11 +25,36 @@ pub struct Settings {
     pub pinned: Vec<String>,
     /// saved colour profiles (name, rgb)
     pub profiles: Vec<(String, [f32; 3])>,
+    /// search YouTube (Data API) and play through the official player
+    pub youtube_enabled: bool,
+    /// YouTube Data API v3 key; never logged or shown after entry
+    pub youtube_key: String,
+}
+
+// hand-written so the API key can't end up in a log via {:?}
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("fade", &self.fade)
+            .field("bitperfect", &self.bitperfect)
+            .field("audio_device", &self.audio_device)
+            .field("close_to_tray", &self.close_to_tray)
+            .field("visualizer", &self.visualizer)
+            .field("xfade", &self.xfade)
+            .field("level", &self.level)
+            .field("analyze", &self.analyze)
+            .field("accent", &self.accent)
+            .field("pinned", &self.pinned)
+            .field("profiles", &self.profiles)
+            .field("youtube_enabled", &self.youtube_enabled)
+            .field("youtube_key", &if self.youtube_key.is_empty() { "" } else { "***" })
+            .finish()
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, xfade: 6.0, accent: None, profiles: Vec::new(), pinned: Vec::new() }
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, xfade: 6.0, accent: None, profiles: Vec::new(), pinned: Vec::new(), youtube_enabled: false, youtube_key: String::new() }
     }
 }
 
@@ -62,6 +87,8 @@ impl Settings {
                         .collect()
                 })
                 .unwrap_or_default(),
+            youtube_enabled: v["youtube_enabled"].as_bool().unwrap_or(d.youtube_enabled),
+            youtube_key: v["youtube_key"].as_str().unwrap_or_default().trim().to_string(),
             accent: v["accent"].as_array().filter(|a| a.len() == 3).map(|a| [a[0].as_f64().unwrap_or(0.5) as f32, a[1].as_f64().unwrap_or(0.5) as f32, a[2].as_f64().unwrap_or(0.5) as f32]),
         }
     }
@@ -78,6 +105,8 @@ impl Settings {
             "analyze": self.analyze,
             "pinned": self.pinned,
             "profiles": self.profiles.iter().map(|(n, c)| json!({"name": n, "c": [c[0], c[1], c[2]]})).collect::<Vec<_>>(),
+            "youtube_enabled": self.youtube_enabled,
+            "youtube_key": self.youtube_key,
             "accent": self.accent.map(|a| json!([a[0], a[1], a[2]])).unwrap_or(Value::Null),
         });
         let p = path();
