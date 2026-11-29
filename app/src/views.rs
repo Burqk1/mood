@@ -879,6 +879,7 @@ impl App {
         let store = api.store.lock().unwrap();
         let owned: Vec<Card> = store.playlists.iter().filter(|c| c.owned).cloned().collect();
         let sub = format!("{} çalma listesi · {} takipçi · Takip edilenler: {}", owned.len(), store.followers, store.following_total);
+        let (followers, following) = (store.followers, store.following_total);
         let (name, img) = (store.user_name.clone(), store.user_image.clone());
         let artists = store.top_artists_month.clone();
         let tracks = store.top_tracks_month.clone();
@@ -903,8 +904,36 @@ impl App {
             let g = wrapped(ui, &name, f_serif(64.0), WHITE, r.right() - x, 1);
             let th = g.size().y;
             ui.painter().galley(Pos2::new(x - 2.0, art.top() + 58.0), g, WHITE);
-            let g = wrapped(ui, &sub, f_reg(15.0), dim(), r.right() - x, 1);
-            ui.painter().galley(Pos2::new(x, art.top() + 66.0 + th), g, WHITE);
+            // counts: followers / following open Spotify's own lists (no API for them)
+            let y = art.top() + 66.0 + th;
+            let mut cx = x;
+            let parts: [(String, Option<String>); 3] = [
+                (format!("{} çalma listesi", owned.len()), None),
+                (format!("{} takipçi", followers), Some(format!("https://open.spotify.com/user/{uid}/followers"))),
+                (format!("Takip edilenler: {following}"), Some(format!("https://open.spotify.com/user/{uid}/following"))),
+            ];
+            for (i, (text, link)) in parts.iter().enumerate() {
+                if i > 0 {
+                    let g = wrapped(ui, " · ", f_reg(15.0), dim(), 40.0, 1);
+                    let wdt = g.size().x;
+                    ui.painter().galley(Pos2::new(cx, y), g, WHITE);
+                    cx += wdt;
+                }
+                let g = wrapped(ui, text, f_reg(15.0), dim(), 300.0, 1);
+                let rr = Rect::from_min_size(Pos2::new(cx, y), g.size());
+                let hovered = link.is_some() && ui.rect_contains_pointer(rr);
+                ui.painter().galley_with_override_text_color(rr.min, g, if hovered { WHITE } else { dim() });
+                if hovered {
+                    ui.painter().line_segment([rr.left_bottom(), rr.right_bottom()], egui::Stroke::new(1.0, WHITE));
+                }
+                if let Some(l) = link {
+                    if ui.interact(rr, ui.make_persistent_id(("prof-link", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Spotify'da aç").clicked() {
+                        crate::webapi::open_browser(l);
+                    }
+                }
+                cx = rr.right();
+            }
+            let _ = &sub;
 
             section(ui, "Bu ayın en çok dinlenen sanatçıları");
             ui.label(egui::RichText::new("Yalnızca sana görünür").font(f_reg(13.0)).color(faint()));
@@ -1093,6 +1122,20 @@ impl App {
         }
         if store.search_loading {
             ui.label(egui::RichText::new("Aranıyor…").font(f_reg(14.0)).color(dim()));
+        }
+        // a pasted profile link: Spotify does not let apps read other users' profiles
+        let qt = self.search_text.trim().to_string();
+        if let Some(uid) = qt.split("open.spotify.com/user/").nth(1).map(|r| r.split(['?', '/']).next().unwrap_or("").to_string()).filter(|u| !u.is_empty()) {
+            ui.add_space(4.0);
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(560.0), 64.0), Sense::click());
+            ui.painter().rect_filled(r, 14.0, Color32::from_white_alpha(if resp.hovered() { 26 } else { 16 }));
+            ui.painter().text(Pos2::new(r.left() + 30.0, r.center().y), Align2::CENTER_CENTER, crate::menus::I_PEOPLE, f_icon(18.0), WHITE);
+            ui.painter().text(Pos2::new(r.left() + 56.0, r.top() + 22.0), Align2::LEFT_CENTER, format!("Kullanıcı profili: {uid}"), f_semi(15.0), WHITE);
+            ui.painter().text(Pos2::new(r.left() + 56.0, r.top() + 43.0), Align2::LEFT_CENTER, "Spotify başka kullanıcıların profillerini uygulamalara açmıyor · Spotify'da aç ↗", f_reg(12.5), dim());
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                crate::webapi::open_browser(&format!("https://open.spotify.com/user/{uid}"));
+            }
+            ui.add_space(10.0);
         }
         let Some((q, res)) = store.search.clone() else {
             ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));
