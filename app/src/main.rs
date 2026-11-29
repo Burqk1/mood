@@ -26,6 +26,7 @@ mod settings_page;
 mod setup;
 mod smtc;
 mod soloist;
+mod source;
 mod stats;
 mod tray;
 mod views;

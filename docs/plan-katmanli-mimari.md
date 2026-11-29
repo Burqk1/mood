@@ -155,6 +155,12 @@ Kullanım yerleri: akıllı yedek, tek aramada tekrarları birleştirme, "bu şa
 - Yerel→yerel geçişler üst üste ve kesintisiz; Spotify→yerel geçişte üst üste binme yok.
 - Tarama 10.000 dosyada 1 dakikanın altında; çalarken %3'ün altında CPU.
 
+**Deneme sonucu (2026-11-29, `spikes/audio-engine`):** motor hazır, aşama ertelendi (kullanıcının yerel dosyası yok).
+- FLAC/WAV/MP3/Ogg/Opus çözülüyor. Eşit güçlü çapraz geçiş kare doğruluğunda; duraklatma, ileri sarma, EQ açma/kapama tıklamasız.
+- Ölçüm: çalarken tek çekirdeğin ~%1–1,4'ü, ~15 MB bellek; çal komutundan sese ~40 ms.
+- Tasarım: kilitsiz tek ses geri çağrısı (`Mixer::render`), her kanala çözücü + yeniden örnekleyici iş parçacığı ve 2 sn halka arabellek.
+- Yapılacaklar: boşluksuz birleşmeyi tek yeniden örnekleyiciye taşımak; EQ kapanınca ~6 dB ses farkını düzeltmek; Opus için CMake (CI dahil); özel mod (exclusive) `wasapi` crate'iyle ayrı iş.
+
 ### Aşama 3: YouTube katmanı (4–5 gün)
 
 1. **Koşulları yeniden okumak** (YouTube API Services Terms ve Developer Policies) ve tasarımı buna göre kesinleştirmek: oynatıcının asgari boyutu, görünürlük, marka gösterimi, arka planda çalma.
@@ -173,6 +179,19 @@ Kullanım yerleri: akıllı yedek, tek aramada tekrarları birleştirme, "bu şa
 - Spotify'da olmayan bir canlı kayıt YouTube'dan sıraya eklenip çalınıyor; oynatıcı görünür.
 - Kaldırılmış bir Spotify şarkısı YouTube'dan otomatik bulunuyor.
 - Kota aşılınca arama uyarı verip yalnızca yerel ve Spotify sonuçlarıyla devam ediyor.
+
+**Deneme sonucu (2026-11-29, `spikes/youtube-embed`):** wry 0.58 + eframe 0.37 ile IFrame oynatıcı çalışıyor.
+- Sayfa wry özel protokolüyle `https://mood.burqk1.app` kaynağından sunulur (`origin` playerVar). Satır içi HTML hata 153 verir.
+- Köprü: `evaluate_script` ↔ `ipc.postMessage`. 3 sn yumuşak ses geçişi düzgün.
+- Maliyet: WebView2 çalarken ~480 MB özel bellek, tek çekirdeğin ~%16'sı. Bu yüzden WebView yalnızca YouTube parçası çalarken oluşturulur, bitince kapatılır.
+- Küçültme ya da tepsiye inme: duraklat + gizle (zorunlu).
+- Mini oynatıcıdaki video en az 356×200 olmalı. Oynatıcının üstüne egui menüsü çizilemez.
+- YouTube parçasına otomatik geçiş için oynatıcının görünür olması gerekir.
+
+**Görünüm kararı (kullanıcı isteği):**
+- Varsayılan "Kapak" görünümü: büyük alanda kapak durur. Kapak, Spotify eşleşmesinin kapağı ya da videonun küçük resmidir.
+- Oynatıcı bu görünümde de bir köşede en küçük izinli boyutta (356×200) görünür kalır. Video gizlenip yalnızca ses çalınmaz; koşullar ses ve görüntünün ayrılmasını yasaklıyor.
+- "Video" düğmesi oynatıcıyı büyütüp kapağın yerine koyar. Seçim ayarlarda saklanır.
 
 **Kısıtlar:** YouTube Music'e özel öneri ve radyo API'si yok. YouTube sesini kayıpsız alamayız. Pencere kapalıyken ya da tepsideyken YouTube çalmaz; bu koşulların gereği, 1. adımda doğrulanacak.
 
