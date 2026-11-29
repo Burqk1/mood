@@ -589,6 +589,8 @@ impl App {
         if crate::webapi::is_unplayable(&rows[i].uri) {
             return;
         }
+        // starting a specific song plays the list in order from there
+        self.engine.cmd_with("set_shuffle", json!({"enabled": false}));
         match ctx_uri {
             Some(c) if !c.is_empty() => self.acts.push(Act::PlayCtx(c.to_string(), Some(rows[i].uri.clone()))),
             _ => {
@@ -922,6 +924,7 @@ impl App {
             if ctx_playing {
                 self.engine.cmd("pause");
             } else {
+                self.engine.cmd_with("set_shuffle", json!({"enabled": false}));
                 self.acts.push(Act::PlayCtx(ctx.clone(), None));
             }
         }
@@ -1155,6 +1158,7 @@ impl App {
             if ctx_playing {
                 self.engine.cmd("pause");
             } else {
+                self.engine.cmd_with("set_shuffle", json!({"enabled": false}));
                 self.acts.push(Act::PlayCtx(page.uri.clone(), None));
             }
         }

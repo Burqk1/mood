@@ -890,9 +890,11 @@ impl Mixes {
         if ahead >= 3 {
             return;
         }
-        // finished/short list, ad-hoc uris or one of our mixes
+        // only at the end of one of our mixes or an ad-hoc track list; never in
+        // the middle of a playlist/album/liked songs (queued items would jump
+        // ahead of the user's list)
         let ours = g.started.contains(&tr.uri);
-        if !(ours || st.context_uri.is_empty() || ahead < 3) {
+        if !(ours || st.context_uri.is_empty()) {
             return;
         }
         g.fired_for = tr.uri.clone();
