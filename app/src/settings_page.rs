@@ -159,12 +159,12 @@ impl App {
             let hw = wrapped(ui, &hint, f_reg(12.5), dim(), 400.0, 1).size().x;
             ui.painter().text(Pos2::new(r.left() + 14.0 + hw + 10.0, r.top() + 41.0), Align2::LEFT_CENTER, crate::menus::I_CHECK, f_icon(11.0), accent);
         }
-        let by = r.top() + 6.0;
+        let by = r.top() + 4.0;
         if !editing {
             // saved: the key itself is never shown again
-            let b3 = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 84.0, by), Vec2::new(84.0, 32.0));
-            let b2 = Rect::from_min_size(Pos2::new(b3.left() - 8.0 - 110.0, by), Vec2::new(110.0, 32.0));
-            let b1 = Rect::from_min_size(Pos2::new(b2.left() - 8.0 - 88.0, by), Vec2::new(88.0, 32.0));
+            let b3 = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 84.0, by), Vec2::new(84.0, 30.0));
+            let b2 = Rect::from_min_size(Pos2::new(b3.left() - 8.0 - 110.0, by), Vec2::new(110.0, 30.0));
+            let b1 = Rect::from_min_size(Pos2::new(b2.left() - 8.0 - 88.0, by), Vec2::new(88.0, 30.0));
             ui.painter().text(Pos2::new(b1.left() - 12.0, b1.center().y), Align2::RIGHT_CENTER, "••••••••", f_mono(13.0), dim());
             if pill_btn(ui, "yt-test", b1, crate::menus::I_REFRESH, "Dene", None) && !matches!(test, Some(None)) {
                 let slot = k.test.clone();
@@ -186,11 +186,11 @@ impl App {
                 k = YtKeyUi { msg: "Anahtar silindi".into(), ..Default::default() };
             }
         } else {
-            let b2 = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 96.0, by), Vec2::new(96.0, 32.0));
-            let b1 = Rect::from_min_size(Pos2::new(b2.left() - 8.0 - 110.0, by), Vec2::new(110.0, 32.0));
-            let field = Rect::from_min_max(Pos2::new(b1.left() - 8.0 - 230.0, by), Pos2::new(b1.left() - 8.0, by + 32.0));
+            let b2 = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 96.0, by), Vec2::new(96.0, 30.0));
+            let b1 = Rect::from_min_size(Pos2::new(b2.left() - 8.0 - 110.0, by), Vec2::new(110.0, 30.0));
+            let field = Rect::from_min_max(Pos2::new(b1.left() - 8.0 - 230.0, by), Pos2::new(b1.left() - 8.0, by + 30.0));
             ui.painter().rect_filled(field, 16.0, Color32::from_white_alpha(24));
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(14.0, 7.0))));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(14.0, 6.0))));
             child.add(egui::TextEdit::singleline(&mut k.draft).hint_text("AIza…").password(true).font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
             if pill_btn(ui, "yt-paste", b1, "\u{E77F}", "Yapıştır", None) {
                 match clipboard_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
