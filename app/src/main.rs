@@ -170,6 +170,14 @@ fn install_fonts(ctx: &egui::Context) {
         s.visuals.panel_fill = Color32::TRANSPARENT;
         s.spacing.scroll.bar_width = 6.0;
         s.spacing.scroll.floating = true;
+        // no visible scroll bars (wheel, touchpad and middle-click autoscroll still work)
+        s.spacing.scroll.floating_allocated_width = 0.0;
+        s.spacing.scroll.dormant_background_opacity = 0.0;
+        s.spacing.scroll.active_background_opacity = 0.0;
+        s.spacing.scroll.interact_background_opacity = 0.0;
+        s.spacing.scroll.dormant_handle_opacity = 0.0;
+        s.spacing.scroll.active_handle_opacity = 0.0;
+        s.spacing.scroll.interact_handle_opacity = 0.0;
         // context menus / popups: dark glass panel, soft shadow, roomy rows
         s.visuals.window_fill = Color32::from_rgb(29, 28, 34);
         s.visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(34));
@@ -324,6 +332,8 @@ pub struct App {
     setup_clip: Option<String>,
     np_leave: Option<Instant>,
     np_alpha: f32,
+    /// middle-click autoscroll: (anchor, started, dragged while held)
+    autoscroll: Option<(Pos2, Instant, bool)>,
     np_layout_art: Rect,
     mixes: Arc<mixes::Mixes>,
     mixes_started: bool,
@@ -460,6 +470,7 @@ impl App {
             setup_clip: None,
             np_leave: None,
             np_alpha: 1.0,
+            autoscroll: None,
             np_layout_art: Rect::NOTHING,
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
             mixes_started: false,
@@ -531,6 +542,55 @@ impl App {
             self.api.transfer_here();
         } else {
             self.engine.play_here();
+        }
+    }
+
+    /// Windows-style middle-click autoscroll: feeds scroll delta every frame
+    /// proportional to the distance from the anchor.
+    fn tick_autoscroll(&mut self, ctx: &egui::Context) {
+        let (mid_pressed, mid_down, mid_released, any_click, pos, dt) = ctx.input(|i| {
+            (
+                i.pointer.button_pressed(egui::PointerButton::Middle),
+                i.pointer.button_down(egui::PointerButton::Middle),
+                i.pointer.button_released(egui::PointerButton::Middle),
+                i.pointer.button_pressed(egui::PointerButton::Primary) || i.pointer.button_pressed(egui::PointerButton::Secondary) || i.key_pressed(Key::Escape),
+                i.pointer.hover_pos(),
+                i.stable_dt.clamp(0.001, 0.05),
+            )
+        });
+        match self.autoscroll {
+            None => {
+                if mid_pressed {
+                    if let Some(p) = pos {
+                        self.autoscroll = Some((p, Instant::now(), false));
+                    }
+                }
+            }
+            Some((anchor, t0, dragged)) => {
+                let p = pos.unwrap_or(anchor);
+                let dy = p.y - anchor.y;
+                let moved = dragged || (mid_down && dy.abs() > 14.0);
+                self.autoscroll = Some((anchor, t0, moved));
+                let stop = any_click || (mid_pressed && t0.elapsed() > Duration::from_millis(150)) || (mid_released && moved && t0.elapsed() > Duration::from_millis(250));
+                if stop {
+                    self.autoscroll = None;
+                    return;
+                }
+                let dead = 12.0;
+                if dy.abs() > dead {
+                    let v = (dy.abs() - dead) * 7.0 * dt; // points per frame, grows with distance
+                    ctx.input_mut(|i| i.smooth_scroll_delta.y -= v * dy.signum());
+                }
+                // anchor marker
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("autoscroll")));
+                painter.circle_filled(anchor, 15.0, Color32::from_black_alpha(150));
+                painter.circle_stroke(anchor, 15.0, egui::Stroke::new(1.5, Color32::from_white_alpha(200)));
+                painter.circle_filled(anchor, 2.5, WHITE);
+                painter.text(anchor - Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "▲", f_reg(8.0), WHITE);
+                painter.text(anchor + Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "▼", f_reg(8.0), WHITE);
+                ctx.set_cursor_icon(if dy < -dead { egui::CursorIcon::ResizeNorth } else if dy > dead { egui::CursorIcon::ResizeSouth } else { egui::CursorIcon::AllScroll });
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -1254,6 +1314,7 @@ impl eframe::App for App {
             windows_sys::Win32::Graphics::Dwm::DwmFlush();
         }
         self.images.poll(&ctx);
+        self.tick_autoscroll(&ctx);
         let (focused, minimized) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
         self.live = focused && !minimized;
         if self.soloist_checked.elapsed() > Duration::from_secs(3) {
