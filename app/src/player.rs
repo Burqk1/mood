@@ -83,13 +83,13 @@ impl App {
         }
         let s = if big { 22.0 } else { 17.0 };
         if icon_btn(ui, "prev", c - Vec2::new(gap, 0.0), s, I_PREV, s, WHITE) {
-            self.engine.cmd("skip_prev");
+            self.router.prev();
         }
         if icon_btn(ui, "next", c + Vec2::new(gap, 0.0), s, I_NEXT, s, WHITE) {
-            self.engine.cmd("skip_next");
+            self.router.next();
         }
         if icon_btn(ui, "shuffle", c - Vec2::new(gap * 1.95, 0.0), 16.0, I_SHUFFLE, 15.0, if st.shuffle { accent } else { dim() }) {
-            self.engine.cmd_with("set_shuffle", json!({"enabled": !st.shuffle}));
+            self.router.set_shuffle(!st.shuffle);
         }
         let (g, col) = match st.repeat.as_str() {
             "track" => (I_REPEAT_ONE, accent),
@@ -97,7 +97,7 @@ impl App {
             _ => (I_REPEAT, dim()),
         };
         if icon_btn(ui, "repeat", c + Vec2::new(gap * 1.95, 0.0), 16.0, g, 15.0, col) {
-            self.engine.set_repeat(match st.repeat.as_str() {
+            self.router.set_repeat(match st.repeat.as_str() {
                 "off" => "context",
                 "context" => "track",
                 _ => "off",
@@ -322,11 +322,12 @@ impl App {
                 ui.painter().galley(Pos2::new(q.left() + 26.0, q.top() + 52.0), g, WHITE);
             }
             let mut yy = q.top() + 90.0;
-            if st.upcoming.is_empty() {
+            let up = self.router.upcoming();
+            if up.is_empty() {
                 ui.painter().text(Pos2::new(q.left() + 26.0, yy), Align2::LEFT_TOP, "Sırada şarkı yok", f_reg(14.0), dim());
             }
             let mut jump: Option<usize> = None;
-            for (qi, it) in st.upcoming.iter().enumerate() {
+            for (qi, it) in up.iter().enumerate() {
                 if yy + 48.0 > q.bottom() - 16.0 {
                     break;
                 }
@@ -340,17 +341,13 @@ impl App {
                 }
                 let art = Rect::from_min_size(Pos2::new(q.left() + 22.0, yy), Vec2::splat(44.0));
                 // undecorated queue entries: fill in from the Web API
-                let meta = if it.name.is_empty() || it.row.as_ref().is_none_or(|r| r.image.is_empty()) {
-                    let u = if it.uri.is_empty() { it.row.as_ref().map(|r| r.uri.clone()).unwrap_or_default() } else { it.uri.clone() };
-                    self.api.track_meta(&u)
-                } else {
-                    None
-                };
+                let t = &it.track;
+                let meta = if t.title.is_empty() || t.image.is_empty() { self.api.track_meta(&t.id.id) } else { None };
                 let (name, artists) = match &meta {
-                    Some(m) if it.name.is_empty() => (m.name.clone(), m.artist_names()),
-                    _ => (it.name.clone(), it.artists.clone()),
+                    Some(m) if t.title.is_empty() => (m.name.clone(), m.artist_names()),
+                    _ => (t.title.clone(), it.artists.clone()),
                 };
-                match it.row.as_ref().map(|r| r.image.clone()).filter(|u| !u.is_empty()).or_else(|| meta.as_ref().map(|m| m.image.clone()).filter(|u| !u.is_empty())) {
+                match Some(t.image.clone()).filter(|u| !u.is_empty()).or_else(|| meta.as_ref().map(|m| m.image.clone()).filter(|u| !u.is_empty())) {
                     Some(u) => self.img(ui, &u, 96, art, 7.0),
                     None => {
                         ui.painter().rect_filled(art, 7.0, Color32::from_white_alpha(16));
@@ -363,23 +360,14 @@ impl App {
                 ui.painter().galley(Pos2::new(tx, yy + 3.0), g, WHITE);
                 let g = wrapped(ui, &artists, f_reg(12.5), dim(), tw, 1);
                 ui.painter().galley(Pos2::new(tx, yy + 24.0), g, WHITE);
-                if it.source == "queue" {
+                if it.user {
                     ui.painter().circle_filled(Pos2::new(q.left() + 13.0, art.center().y), 3.0, rgb(self.accent));
                 }
                 yy += 56.0;
             }
             if let Some(qi) = jump {
-                // context items: start the context at that track (keeps the rest of the list);
-                // queue items: skip forward to it
-                let it = &st.upcoming[qi];
-                let uri = it.row.as_ref().map(|r| r.uri.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| it.uri.clone());
-                if it.source != "queue" && !st.context_uri.is_empty() && !uri.is_empty() {
-                    self.acts.push(Act::PlayCtx(st.context_uri.clone(), Some(uri)));
-                } else {
-                    for _ in 0..=qi {
-                        self.engine.cmd("skip_next");
-                    }
-                }
+                // context items restart the context there, queue items skip forward
+                self.router.jump(qi);
             }
         }
     }
