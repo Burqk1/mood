@@ -1744,7 +1744,8 @@ impl eframe::App for App {
         } else if self.analyzer_on {
             ctx.request_repaint_after(Duration::from_millis(33));
         } else if st.playing() && !self.mini && self.live {
-            ctx.request_repaint_after(Duration::from_millis(100));
+            // decorative VU + progress only: 4 fps is enough
+            ctx.request_repaint_after(Duration::from_millis(250));
         } else if self.seek_drag.is_some() || self.vol_drag.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
         } else if st.playing() {

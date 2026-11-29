@@ -16,8 +16,8 @@ pub struct Images {
     frame: u64,
 }
 
-const MAX_TEX: usize = 320;
-const KEEP_TEX: usize = 240;
+const MAX_TEX: usize = 200;
+const KEEP_TEX: usize = 150;
 
 impl Images {
     pub fn new(ctx: egui::Context) -> Images {
