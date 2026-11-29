@@ -32,6 +32,8 @@ pub enum Pop {
 pub enum Dialog {
     Create(String, bool),
     Rename(String, String, bool),
+    /// (id, name, description, focused)
+    Details(String, String, String, bool),
     Delete(String, String),
     Discord(String, bool),
     /// (chosen, colour before the dialog opened)
@@ -536,7 +538,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let height = match d {
             Dialog::Color(..) => 380.0,
-            Dialog::Discord(..) => 236.0,
+            Dialog::Discord(..) | Dialog::Details(..) => 250.0,
             _ => 196.0,
         };
         let panel = Rect::from_center_size(screen.center() - Vec2::new(0.0, 30.0), Vec2::new(460.0, height));
@@ -557,6 +559,7 @@ impl App {
             let (title, primary, danger) = match &d {
                 Dialog::Create(..) => ("Yeni çalma listesi", "Oluştur", false),
                 Dialog::Rename(..) => ("Listeyi yeniden adlandır", "Kaydet", false),
+                Dialog::Details(..) => ("Ayrıntıları düzenle", "Kaydet", false),
                 Dialog::Delete(..) => ("Liste silinsin mi?", "Sil", true),
                 Dialog::Discord(..) => ("Discord'da “Dinliyor” göster", "Kaydet", false),
                 Dialog::Color(..) => ("Tema rengi", "Sabitle", false),
@@ -651,6 +654,19 @@ impl App {
                         pname.clear();
                     }
                 }
+                Dialog::Details(_, name, desc, focused) => {
+                    ui.painter().rect_filled(field, 12.0, Color32::from_white_alpha(24));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(14.0, 11.0))));
+                    let resp = child.add(egui::TextEdit::singleline(name).hint_text("Liste adı").font(f_reg(16.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+                    if !*focused {
+                        resp.request_focus();
+                        *focused = true;
+                    }
+                    let f2 = field.translate(Vec2::new(0.0, 54.0));
+                    ui.painter().rect_filled(f2, 12.0, Color32::from_white_alpha(18));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(f2.shrink2(Vec2::new(14.0, 11.0))));
+                    child.add(egui::TextEdit::singleline(desc).hint_text("Açıklama ekle (isteğe bağlı)").font(f_reg(14.5)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+                }
                 Dialog::Discord(text, focused) => {
                     let g = wrapped(ui, "discord.com/developers/applications → New Application (adı “Müzik” olsun) → Application ID'yi kopyala ve buraya yapıştır.", f_reg(13.0), dim(), field.width(), 2);
                     ui.painter().galley(field.min - Vec2::new(0.0, 4.0), g, WHITE);
@@ -734,6 +750,7 @@ impl App {
             Some(true) => match d {
                 Dialog::Create(t, _) if !t.trim().is_empty() => self.api.create_playlist(t.trim().to_string()),
                 Dialog::Rename(id, t, _) if !t.trim().is_empty() => self.api.rename_playlist(id, t.trim().to_string()),
+                Dialog::Details(id, t, desc, _) if !t.trim().is_empty() => self.api.update_details(id, t.trim().to_string(), desc),
                 Dialog::Delete(id, _) => {
                     if self.view == View::Open(Kind::Playlist, id.clone()) {
                         self.view = self.back.pop().unwrap_or(View::Home);

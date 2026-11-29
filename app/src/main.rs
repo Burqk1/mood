@@ -249,6 +249,10 @@ pub enum Act {
     Reorder(String, usize, usize),
     ArtistMix(String, String),
     Mix(mixes::MixKind),
+    QueueAll(Kind, String),
+    CopyInto(Kind, String, String, String),
+    SetPublic(String, bool),
+    Pin(String),
 }
 
 pub struct App {
@@ -333,6 +337,8 @@ pub struct App {
     np_leave: Option<Instant>,
     np_alpha: f32,
     logo_tex: Option<egui::TextureHandle>,
+    /// own playlists (id, name) for menus drawn while the store is locked
+    own_pls: Vec<(String, String)>,
     /// middle-click autoscroll: (anchor, started, dragged while held)
     autoscroll: Option<(Pos2, Instant, bool)>,
     np_layout_art: Rect,
@@ -472,6 +478,7 @@ impl App {
             np_leave: None,
             np_alpha: 1.0,
             logo_tex: None,
+            own_pls: Vec::new(),
             autoscroll: None,
             np_layout_art: Rect::NOTHING,
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
@@ -530,6 +537,31 @@ impl App {
                 Act::Reorder(id, from, to) => self.api.reorder(id, from, to),
                 Act::ArtistMix(id, name) => self.api.artist_mix(id, name),
                 Act::Mix(k) => self.mixes.play(k),
+                Act::QueueAll(kind, id) => {
+                    let (api, eng) = (self.api.clone(), self.engine.clone());
+                    std::thread::spawn(move || match api.track_uris(kind, &id) {
+                        Ok(uris) => {
+                            let n = uris.len().min(80);
+                            for u in uris.into_iter().take(80) {
+                                eng.cmd_with("add_to_queue", json!({"uri": u}));
+                            }
+                            api.toast(format!("{n} şarkı sıraya eklendi"));
+                        }
+                        Err(e) => api.toast(format!("Sıraya eklenemedi: {e}")),
+                    });
+                }
+                Act::CopyInto(kind, src, dst, name) => self.api.copy_into(kind, src, dst, name),
+                Act::SetPublic(id, on) => self.api.set_public(id, on),
+                Act::Pin(id) => {
+                    if let Some(i) = self.settings.pinned.iter().position(|p| *p == id) {
+                        self.settings.pinned.remove(i);
+                        self.api.toast("Sabitleme kaldırıldı".into());
+                    } else {
+                        self.settings.pinned.insert(0, id);
+                        self.api.toast("Liste en üste sabitlendi".into());
+                    }
+                    self.settings.save();
+                }
             }
         }
     }
@@ -984,8 +1016,7 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui, side: Rect) {
         let accent = rgb(self.accent);
         let p = ui.painter().clone();
-        self.logo(ui, Rect::from_center_size(Pos2::new(side.left() + 30.0, side.top() + 34.0), Vec2::splat(28.0)));
-        p.text(Pos2::new(side.left() + 50.0, side.top() + 33.0), Align2::LEFT_CENTER, "Müzik", f_serif(25.0), WHITE);
+
         let on = self.view == View::Settings;
         if icon_btn(ui, "nav-settings", Pos2::new(side.right() - 30.0, side.top() + 34.0), 16.0, menus::I_SETTINGS, 15.0, if on { WHITE } else { dim() }) {
             self.acts.push(Act::Go(View::Settings));
@@ -995,19 +1026,22 @@ impl App {
             let s = self.api.store.lock().unwrap();
             (s.user_image.clone(), s.user_name.clone())
         };
-        let av = Rect::from_center_size(Pos2::new(side.right() - 66.0, side.top() + 34.0), Vec2::splat(28.0));
+        let av = Rect::from_center_size(Pos2::new(side.left() + 32.0, side.top() + 34.0), Vec2::splat(32.0));
         let aresp = ui.interact(av.expand(3.0), ui.make_persistent_id("nav-avatar"), Sense::click());
         if img_url.is_empty() {
-            ui.painter().circle_filled(av.center(), 14.0, Color32::from_white_alpha(40));
+            ui.painter().circle_filled(av.center(), 16.0, Color32::from_white_alpha(40));
             ui.painter().text(av.center(), Align2::CENTER_CENTER, uname.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), f_semi(13.0), WHITE);
         } else {
-            self.img(ui, &img_url, 64, av, 14.0);
+            self.img(ui, &img_url, 64, av, 16.0);
         }
         if aresp.hovered() || self.view == View::Profile {
-            ui.painter().circle_stroke(av.center(), 15.5, egui::Stroke::new(1.5, Color32::from_white_alpha(160)));
+            ui.painter().circle_stroke(av.center(), 17.5, egui::Stroke::new(1.5, Color32::from_white_alpha(160)));
         }
         if aresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.acts.push(Act::Pop(menus::Pop::Account(Pos2::new(av.left() - 120.0, av.bottom()))));
+            self.acts.push(Act::Pop(menus::Pop::Account(Pos2::new(av.left(), av.bottom()))));
+        }
+        if !uname.is_empty() {
+            ui.painter().text(Pos2::new(av.right() + 10.0, av.center().y), Align2::LEFT_CENTER, &uname, f_semi(14.5), WHITE);
         }
         p.line_segment([Pos2::new(side.right() + 2.0, side.top() + 16.0), Pos2::new(side.right() + 2.0, side.bottom() - 8.0)], egui::Stroke::new(1.0, Color32::from_white_alpha(22)));
 
@@ -1083,8 +1117,11 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list));
         let liked_n = store.liked_total;
         let uid = store.user_id.clone();
-        let playlists = store.playlists.clone();
+        let mut playlists = store.playlists.clone();
         drop(store);
+        let pinned = self.settings.pinned.clone();
+        playlists.sort_by_key(|c| pinned.iter().position(|p| *p == c.id).unwrap_or(usize::MAX));
+        let own = self.own_pls.clone();
         egui::ScrollArea::vertical().id_salt("side-list").auto_shrink([false, false]).show(&mut child, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let w = ui.available_width();
@@ -1121,7 +1158,11 @@ impl App {
                 let g = wrapped(ui, &pl.sub, f_reg(12.0), faint(), tw, 1);
                 ui.painter().galley(Pos2::new(a.right() + 12.0, r.top() + 29.0), g, WHITE);
                 let mut menu_acts = Vec::new();
-                views::card_menu(&resp, pl, &uid, true, &mut menu_acts);
+                let is_pinned = pinned.contains(&pl.id);
+                if is_pinned {
+                    ui.painter().text(Pos2::new(r.right() - 14.0, r.top() + 14.0), Align2::CENTER_CENTER, "\u{E718}", f_icon(10.0), rgb(self.accent));
+                }
+                views::card_menu(&resp, pl, &uid, true, &own, is_pinned, &mut menu_acts);
                 self.acts.extend(menu_acts);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.acts.push(Act::Go(View::Open(Kind::Playlist, pl.id.clone())));
@@ -1324,6 +1365,7 @@ impl eframe::App for App {
             windows_sys::Win32::Graphics::Dwm::DwmFlush();
         }
         self.images.poll(&ctx);
+        self.own_pls = self.api.store.lock().unwrap().playlists.iter().filter(|c| c.owned).map(|c| (c.id.clone(), c.name.clone())).collect();
         self.tick_autoscroll(&ctx);
         let (focused, minimized) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
         self.live = focused && !minimized;

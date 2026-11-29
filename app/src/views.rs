@@ -96,43 +96,65 @@ fn section(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Right-click menu for playlist / album / artist cards and sidebar rows.
-pub fn card_menu(resp: &egui::Response, c: &Card, uid: &str, in_library: bool, acts: &mut Vec<Act>) {
+pub fn card_menu(resp: &egui::Response, c: &Card, uid: &str, in_library: bool, own: &[(String, String)], pinned: bool, acts: &mut Vec<Act>) {
+    use crate::menus::{Dialog, I_ADD, I_DELETE, I_EDIT, I_HEART_OUT, I_LINK, I_PEOPLE};
     resp.context_menu(|ui| {
-            menu_style(ui);
-        let ctx = if c.id == "__liked" { format!("spotify:user:{uid}:collection") } else { c.uri.clone() };
+        menu_style(ui);
+        let liked = c.id == "__liked";
+        let ctx = if liked { format!("spotify:user:{uid}:collection") } else { c.uri.clone() };
+        let kind = if liked { Kind::Playlist } else { c.kind };
         if mi(ui, I_PLAY, "Çal") {
             acts.push(Act::PlayCtx(ctx.clone(), None));
             ui.close();
         }
-        if mi(ui, I_EXPAND, "Aç") {
-            acts.push(if c.id == "__liked" { Act::Go(View::Liked) } else { Act::Go(View::Open(c.kind, c.id.clone())) });
+        if c.kind != Kind::Artist && mi(ui, I_LIST, "Sıraya ekle") {
+            acts.push(Act::QueueAll(kind, c.id.clone()));
             ui.close();
         }
-        if c.id == "__liked" {
-            return;
+        if mi(ui, I_PEOPLE, "Jam başlat") {
+            acts.push(Act::Go(View::Jam));
+            ui.close();
+        }
+        if mi(ui, I_EXPAND, "Aç") {
+            acts.push(if liked { Act::Go(View::Liked) } else { Act::Go(View::Open(c.kind, c.id.clone())) });
+            ui.close();
         }
         ui.add_space(3.0);
-            ui.separator();
-            ui.add_space(3.0);
-        if c.kind == Kind::Playlist && c.owned {
-            if mi(ui, crate::menus::I_EDIT, "Yeniden adlandır…") {
-                acts.push(Act::Dialog(crate::menus::Dialog::Rename(c.id.clone(), c.name.clone(), false)));
+        ui.separator();
+        ui.add_space(3.0);
+        if c.kind == Kind::Playlist && c.owned && !liked {
+            if mi(ui, I_EDIT, "Ayrıntıları düzenle…") {
+                acts.push(Act::Dialog(Dialog::Details(c.id.clone(), c.name.clone(), String::new(), false)));
                 ui.close();
             }
-            if mi(ui, crate::menus::I_DELETE, "Sil…") {
-                acts.push(Act::Dialog(crate::menus::Dialog::Delete(c.id.clone(), c.name.clone())));
+            if mi(ui, I_DELETE, "Sil…") {
+                acts.push(Act::Dialog(Dialog::Delete(c.id.clone(), c.name.clone())));
                 ui.close();
             }
-        } else if in_library {
+        } else if !liked && in_library {
             let label = if c.kind == Kind::Artist { "Takibi bırak" } else { "Kütüphaneden kaldır" };
-            if mi(ui, crate::menus::I_HEART_OUT, label) {
+            if mi(ui, I_HEART_OUT, label) {
                 acts.push(Act::Saved(c.uri.clone(), false));
                 ui.close();
             }
-        } else {
+        } else if !liked {
             let label = if c.kind == Kind::Artist { "Takip et" } else { "Kütüphaneye ekle" };
             if mi(ui, I_HEART, label) {
                 acts.push(Act::Saved(c.uri.clone(), true));
+                ui.close();
+            }
+        }
+        if mi(ui, I_ADD, "Çalma listesi oluştur") {
+            acts.push(Act::Dialog(Dialog::Create(String::new(), false)));
+            ui.close();
+        }
+        if c.kind == Kind::Playlist && c.owned && !liked {
+            ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
+            let public = c.public.unwrap_or(false);
+            if mi(ui, if public { I_HEART_OUT } else { I_PEOPLE }, if public { "Gizli yap" } else { "Profilde herkese açık yap" }) {
+                acts.push(Act::SetPublic(c.id.clone(), !public));
                 ui.close();
             }
         }
@@ -141,10 +163,42 @@ pub fn card_menu(resp: &egui::Response, c: &Card, uid: &str, in_library: bool, a
                 acts.push(Act::ArtistMix(c.id.clone(), c.name.clone()));
                 ui.close();
             }
+        } else {
+            let targets: Vec<&(String, String)> = own.iter().filter(|(id, _)| *id != c.id).collect();
+            if !targets.is_empty() {
+                ui.menu_button(mi_text(I_ADD, "Başka bir çalma listesine ekle"), |ui| {
+                    menu_style(ui);
+                    for (id, name) in targets {
+                        if mi(ui, I_MUSIC, name) {
+                            acts.push(Act::CopyInto(kind, c.id.clone(), id.clone(), name.clone()));
+                            ui.close();
+                        }
+                    }
+                });
+            }
         }
-        if mi(ui, crate::menus::I_LINK, "Bağlantıyı kopyala") {
-            acts.push(Act::Copy(crate::menus::web_link(&c.uri)));
-            ui.close();
+        if c.kind == Kind::Playlist && !liked {
+            if mi(ui, "\u{E718}", if pinned { "Sabitlemeyi kaldır" } else { "Çalma listesini sabitle" }) {
+                acts.push(Act::Pin(c.id.clone()));
+                ui.close();
+            }
+        }
+        if !liked {
+            ui.menu_button(mi_text(I_LINK, "Paylaş"), |ui| {
+                menu_style(ui);
+                let web = crate::menus::web_link(&c.uri);
+                if mi(ui, I_LINK, "Bağlantıyı kopyala") {
+                    acts.push(Act::Copy(web.clone()));
+                    ui.close();
+                }
+                if c.kind != Kind::Artist || true {
+                    let embed = web.replacen("open.spotify.com/", "open.spotify.com/embed/", 1);
+                    if mi(ui, I_EDIT, "Gömme kodunu kopyala") {
+                        acts.push(Act::Copy(format!("<iframe style=\"border-radius:12px\" src=\"{embed}\" width=\"100%\" height=\"352\" frameborder=\"0\" allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" loading=\"lazy\"></iframe>")));
+                        ui.close();
+                    }
+                }
+            });
         }
     });
 }
@@ -569,7 +623,7 @@ impl App {
             let round = c.kind == Kind::Artist;
             let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id((salt, i, "lift")), resp.hovered(), 0.18);
             let art = Rect::from_min_size(r.min - Vec2::new(0.0, 4.0 * lift), Vec2::splat(cw));
-            let radius = if round { cw / 2.0 } else { 12.0 };
+            let radius = if round { cw / 2.0 } else { 8.0 };
             if c.id == "__liked" {
                 self.liked_art(ui, art, radius);
             } else {
@@ -582,7 +636,8 @@ impl App {
             let g = wrapped(ui, &c.sub, f_reg(13.0), dim(), cw, 1);
             ui.painter().galley(Pos2::new(r.left() + if round { (cw - g.size().x) / 2.0 } else { 0.0 }, art.bottom() + 32.0), g, WHITE);
             let mut menu_acts = Vec::new();
-            card_menu(&resp, c, uid, salt.starts_with("lib"), &mut menu_acts);
+            let own = self.own_pls.clone();
+            card_menu(&resp, c, uid, salt.starts_with("lib"), &own, self.settings.pinned.contains(&c.id), &mut menu_acts);
             self.acts.extend(menu_acts);
             let mut played = false;
             if resp.hovered() {
@@ -609,7 +664,7 @@ impl App {
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 220.0), Sense::hover());
         let art = Rect::from_min_size(r.min, Vec2::splat(200.0));
-        let radius = if round { 100.0 } else { 14.0 };
+        let radius = if round { 100.0 } else { 8.0 };
         match image {
             Some(url) => {
                 let url = url.to_string();
@@ -665,20 +720,21 @@ impl App {
             for (i, c) in tiles.iter().enumerate() {
                 let r = Rect::from_min_size(grid.min + Vec2::new((i % cols) as f32 * (tw + gap), (i / cols) as f32 * (64.0 + gap)), Vec2::new(tw, 64.0));
                 let resp = ui.interact(r, ui.make_persistent_id(("tile", i)), Sense::click());
-                ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if resp.hovered() { 26 } else { 12 }));
-                ui.painter().rect_stroke(r, 10.0, egui::Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 40 } else { 18 })), egui::StrokeKind::Inside);
+                ui.painter().rect_filled(r, 18.0, Color32::from_white_alpha(if resp.hovered() { 26 } else { 12 }));
+                ui.painter().rect_stroke(r, 18.0, egui::Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 40 } else { 18 })), egui::StrokeKind::Inside);
                 let art = Rect::from_min_size(r.min, Vec2::splat(64.0));
                 if c.id == "__liked" {
-                    self.liked_art(ui, art, 10.0);
+                    self.liked_art(ui, art, 18.0);
                 } else {
                     let url = c.image.clone();
-                    self.img(ui, &url, 160, art, 10.0);
+                    self.img(ui, &url, 160, art, 18.0);
                 }
                 let g = wrapped(ui, &c.name, f_semi(15.0), WHITE, tw - 130.0, 2);
                 let gh = g.size().y;
                 ui.painter().galley(Pos2::new(art.right() + 14.0, r.center().y - gh / 2.0), g, WHITE);
                 let mut menu_acts = Vec::new();
-                card_menu(&resp, c, &uid, true, &mut menu_acts);
+                let own = self.own_pls.clone();
+                card_menu(&resp, c, &uid, true, &own, self.settings.pinned.contains(&c.id), &mut menu_acts);
                 self.acts.extend(menu_acts);
                 let mut played = false;
                 if resp.hovered() && play_btn(ui, &format!("tile-p{i}"), Pos2::new(r.right() - 30.0, r.center().y), 18.0, accent, false) {

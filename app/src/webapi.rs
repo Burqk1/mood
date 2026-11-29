@@ -77,6 +77,8 @@ pub struct Card {
     pub sub: String,
     pub image: String,
     pub owned: bool,
+    /// playlists: public on the profile?
+    pub public: Option<bool>,
 }
 
 #[derive(Clone, Default)]
@@ -332,6 +334,7 @@ fn card_of(v: &Value, kind: Kind, me: &str) -> Option<Card> {
         sub,
         image: best_image(&v["images"], 300),
         owned: kind == Kind::Playlist && (v["owner"]["id"].as_str() == Some(me) || v["collaborative"].as_bool() == Some(true)),
+        public: v["public"].as_bool(),
         id,
     })
 }
@@ -994,6 +997,78 @@ impl Api {
                 api.load_playlists();
             }
             Err(e) => api.toast(format!("Liste oluşturulamadı: {e}")),
+        });
+    }
+
+    /// All track URIs of a playlist / album / liked songs (capped).
+    pub fn track_uris(&self, kind: Kind, id: &str) -> Result<Vec<String>, String> {
+        if id == "__liked" {
+            return Ok(self.store.lock().unwrap().liked.iter().map(|t| t.uri.clone()).collect());
+        }
+        let mut url = match kind {
+            Kind::Album => format!("/albums/{id}/tracks?limit=10&market=from_token"),
+            _ => format!("/playlists/{id}/items?limit=100&market=from_token"),
+        };
+        let mut out = Vec::new();
+        for _ in 0..30 {
+            let v = self.get(&url)?;
+            for it in v["items"].as_array().into_iter().flatten() {
+                let t = if it["track"].is_object() { &it["track"] } else if it["item"].is_object() { &it["item"] } else { it };
+                if let Some(r) = track_of(t) {
+                    if !is_unplayable(&r.uri) {
+                        out.push(r.uri);
+                    }
+                }
+            }
+            match v["next"].as_str() {
+                Some(n) if out.len() < 1000 => url = n.to_string(),
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
+    /// Add every track of one list to an own playlist (100 per request).
+    pub fn copy_into(self: &Arc<Self>, kind: Kind, src: String, dst: String, dst_name: String) {
+        self.spawn(move |api| {
+            let uris = match api.track_uris(kind, &src) {
+                Ok(u) => u,
+                Err(e) => return api.toast(format!("Şarkılar alınamadı: {e}")),
+            };
+            for chunk in uris.chunks(100) {
+                if let Err(e) = api.call("POST", &format!("/playlists/{dst}/items"), Some(json!({"uris": chunk}))) {
+                    return api.toast(format!("Eklenemedi: {e}"));
+                }
+            }
+            api.store.lock().unwrap().pages.remove(&format!("{:?}:{dst}", Kind::Playlist));
+            api.toast(format!("{} şarkı “{dst_name}” listesine eklendi", uris.len()));
+        });
+    }
+
+    pub fn set_public(self: &Arc<Self>, id: String, public: bool) {
+        self.spawn(move |api| match api.call("PUT", &format!("/playlists/{id}"), Some(json!({"public": public}))) {
+            Ok(_) => {
+                api.toast(if public { "Liste artık profilinde herkese açık".into() } else { "Liste gizlendi".into() });
+                api.load_playlists();
+            }
+            Err(e) => api.toast(format!("Değiştirilemedi: {e}")),
+        });
+    }
+
+    pub fn update_details(self: &Arc<Self>, id: String, name: String, desc: String) {
+        self.spawn(move |api| {
+            let mut body = json!({"name": name});
+            if !desc.trim().is_empty() {
+                body["description"] = json!(desc.trim());
+            }
+            match api.call("PUT", &format!("/playlists/{id}"), Some(body)) {
+                Ok(_) => {
+                    api.store.lock().unwrap().pages.remove(&format!("{:?}:{id}", Kind::Playlist));
+                    api.toast("Liste ayrıntıları güncellendi".into());
+                    api.load_playlists();
+                }
+                Err(e) => api.toast(format!("Güncellenemedi: {e}")),
+            }
         });
     }
 

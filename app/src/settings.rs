@@ -19,13 +19,15 @@ pub struct Settings {
     pub analyze: bool,
     /// fixed theme colour; None = follow the album cover
     pub accent: Option<[f32; 3]>,
+    /// playlist ids pinned to the top of the sidebar
+    pub pinned: Vec<String>,
     /// saved colour profiles (name, rgb)
     pub profiles: Vec<(String, [f32; 3])>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, accent: None, profiles: Vec::new() }
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, accent: None, profiles: Vec::new(), pinned: Vec::new() }
     }
 }
 
@@ -45,6 +47,7 @@ impl Settings {
             visualizer: v["visualizer"].as_bool().unwrap_or(d.visualizer),
             level: v["level"].as_bool().unwrap_or(d.level),
             analyze: v["analyze"].as_bool().unwrap_or(d.analyze),
+            pinned: v["pinned"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             profiles: v["profiles"]
                 .as_array()
                 .map(|a| {
@@ -69,6 +72,7 @@ impl Settings {
             "visualizer": self.visualizer,
             "level": self.level,
             "analyze": self.analyze,
+            "pinned": self.pinned,
             "profiles": self.profiles.iter().map(|(n, c)| json!({"name": n, "c": [c[0], c[1], c[2]]})).collect::<Vec<_>>(),
             "accent": self.accent.map(|a| json!([a[0], a[1], a[2]])).unwrap_or(Value::Null),
         });

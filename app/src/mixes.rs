@@ -975,10 +975,10 @@ impl Mixes {
                 let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("mix-lift", i)), resp.hovered(), 0.18);
                 let art = Rect::from_min_size(r.min - Vec2::new(0.0, 4.0 * lift), Vec2::splat(cw));
                 let hue = kind.hue(accent);
-                tinted_shadow(ui.painter(), art, 14.0, hue, 0.5 + 0.5 * lift);
+                tinted_shadow(ui.painter(), art, 9.0, hue, 0.5 + 0.5 * lift);
                 let p = ui.painter();
                 if urls.is_empty() {
-                    p.rect_filled(art, 14.0, Color32::from_rgb(hue.r() / 4 + 12, hue.g() / 4 + 10, hue.b() / 4 + 16));
+                    p.rect_filled(art, 9.0, Color32::from_rgb(hue.r() / 4 + 12, hue.g() / 4 + 10, hue.b() / 4 + 16));
                 }
                 if urls.len() >= 4 {
                     let s = (cw - 3.0) / 2.0;
@@ -987,7 +987,7 @@ impl Mixes {
                         img(ui, u, Rect::from_min_size(art.min + o, Vec2::splat(s)), 9.0);
                     }
                 } else if let Some(u) = urls.first() {
-                    img(ui, u, art, 14.0);
+                    img(ui, u, art, 9.0);
                 } else {
                     // gradient placeholder (pulses while building)
                     let pulse = if building { 0.75 + 0.25 * (t * 2.4 + i as f32).sin() } else { 1.0 };
@@ -995,7 +995,7 @@ impl Mixes {
                         let f = 1.0 - k as f32 * 0.14;
                         let a = (26.0 + k as f32 * 16.0) * pulse;
                         let rr = Rect::from_min_size(art.min, Vec2::splat(cw * f));
-                        p.rect_filled(rr, 14.0, Color32::from_rgba_unmultiplied(hue.r(), hue.g(), hue.b(), a as u8));
+                        p.rect_filled(rr, 9.0, Color32::from_rgba_unmultiplied(hue.r(), hue.g(), hue.b(), a as u8));
                     }
                     p.text(art.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(cw * 0.2), Color32::from_white_alpha(150));
                     if building {
