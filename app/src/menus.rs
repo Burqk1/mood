@@ -16,6 +16,7 @@ pub const I_EDIT: &str = "\u{E70F}";
 pub const I_DELETE: &str = "\u{E74D}";
 pub const I_REFRESH: &str = "\u{E72C}";
 pub const I_CHECK: &str = "\u{E73E}";
+pub const I_SETTINGS: &str = "\u{E713}";
 
 #[derive(Clone, PartialEq)]
 pub enum Pop {
@@ -50,7 +51,7 @@ pub struct FadeSt {
 }
 
 #[derive(Clone)]
-enum PA {
+pub(crate) enum PA {
     TransferHere,
     Transfer(String),
     Refresh,
@@ -177,11 +178,8 @@ impl App {
                     v.push(item(I_TIMER, format!("{m} dakika"), PA::Sleep(m)));
                 }
                 v.push(item(I_TIMER, "Şarkı bitince", PA::Sleep(0)));
-                v.push(head("ÇALMA"));
-                v.push(Item { on: self.settings.fade, ..item(I_REFRESH, "Yumuşak geçiş (şarkı sonu kısılır)", PA::Fade) });
-                v.push(Item { on: self.settings.bitperfect, ..item(I_VOLUME, "Kayıpsız ses seviyesi (Soloist %100)", PA::BitPerfect) });
-                v.push(Item { on: self.settings.visualizer, ..item(I_MUSIC, "Görselleştirici", PA::Visualizer) });
                 if let Some((an, aid)) = st.current_row.as_ref().and_then(|r| r.artists.first().cloned()).filter(|a| !a.1.is_empty()) {
+                    v.push(head("ÇALMA"));
                     v.push(item(crate::I_SHUFFLE, format!("{an} karışımı"), PA::Mix(aid, an)));
                 }
                 v.push(head("DİĞER"));
@@ -189,29 +187,8 @@ impl App {
                     v.push(item(I_LINK, "Şarkı bağlantısını kopyala", PA::CopyCurrent));
                 }
                 v.push(item(I_PEOPLE, "Jam · birlikte dinle", PA::Go(View::Jam)));
-                let dc = if !self.discord.enabled() {
-                    "Discord durumu · kur".to_string()
-                } else if self.discord.connected() {
-                    "Discord durumu · bağlı".to_string()
-                } else {
-                    "Discord durumu · Discord kapalı".to_string()
-                };
-                v.push(Item { on: self.discord.connected(), ..item(I_PEOPLE, dc, PA::Discord) });
                 v.push(item(I_MINI, "Mini oynatıcı", PA::Mini));
-                v.push(head("TEMA RENGİ"));
-                v.push(Item { on: self.settings.accent.is_none(), ..item(I_MUSIC, "Kapak fotoğrafına göre", PA::AccentAuto) });
-                for (name, c) in &self.settings.profiles {
-                    let on = self.settings.accent.is_some_and(|a| (0..3).all(|k| (a[k] - c[k]).abs() < 0.01));
-                    v.push(Item { on, dot: Some(*c), ..item(I_MUSIC, name.clone(), PA::Profile(*c)) });
-                }
-                if self.settings.accent.is_none() {
-                    v.push(item(crate::I_HEART, "Bu rengi sabitle", PA::AccentPin));
-                }
-                v.push(item(I_EDIT, "Renk seç / profil kaydet…", PA::AccentPick));
-                v.push(head("UYGULAMA"));
-                v.push(Item { on: self.settings.close_to_tray, ..item(I_MINI, "Kapatınca tepside çalmaya devam et", PA::TrayClose) });
-                v.push(Item { on: crate::tray::autostart_enabled(), ..item(I_REFRESH, "Windows ile başlat", PA::Autostart) });
-                v.push(item(I_EDIT, "Kurulum ve hesap ayarları", PA::Go(View::Setup)));
+                v.push(item(I_SETTINGS, "Ayarlar", PA::Go(View::Settings)));
             }
             Pop::Playlist(_, id, name) => {
                 v.push(item(I_EDIT, "Yeniden adlandır", PA::Rename(id.clone(), name.clone())));
@@ -311,7 +288,7 @@ impl App {
         }
     }
 
-    fn run_pa(&mut self, a: PA, st: &soloist::State) {
+    pub(crate) fn run_pa(&mut self, a: PA, st: &soloist::State) {
         match a {
             PA::TransferHere => self.api.transfer_here(),
             PA::Transfer(id) => self.api.transfer_to(id),

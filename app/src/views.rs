@@ -181,7 +181,7 @@ impl App {
             return;
         }
         let logged_in = self.api.store.lock().unwrap().logged_in;
-        if !logged_in && !matches!(self.view, View::Now | View::Jam) {
+        if !logged_in && !matches!(self.view, View::Now | View::Jam | View::Settings) {
             self.welcome(&mut ui, body);
             return;
         }
@@ -215,6 +215,7 @@ impl App {
                     }
                 }
             }
+            View::Settings => self.settings_page(&mut ui, st),
             View::Now | View::Setup => {}
         }
     }

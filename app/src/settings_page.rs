@@ -1,0 +1,220 @@
+//! Settings page: everything persistent lives here; the ⋯ menu keeps only
+//! quick actions.
+
+use crate::menus::PA;
+use crate::*;
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Vec2};
+
+const W: f32 = 760.0;
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(26.0);
+    let g = kicker(ui, title, 10.5, faint());
+    let (r, _) = ui.allocate_exact_size(Vec2::new(W.min(ui.available_width()), g.size().y + 10.0), Sense::hover());
+    ui.painter().galley(r.min, g, WHITE);
+}
+
+/// A full-width row with label, hint and a trailing control area.
+/// Returns (row rect, response for the whole row).
+fn row(ui: &mut egui::Ui, id: &str, label: &str, hint: &str) -> (Rect, egui::Response) {
+    let w = W.min(ui.available_width());
+    let h = if hint.is_empty() { 50.0 } else { 62.0 };
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let _ = id;
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 12.0, Color32::from_white_alpha(10));
+    }
+    let tw = w - 200.0;
+    let g = wrapped(ui, label, f_semi(15.0), WHITE, tw, 1);
+    let ty = if hint.is_empty() { r.center().y - g.size().y / 2.0 } else { r.top() + 11.0 };
+    ui.painter().galley(Pos2::new(r.left() + 14.0, ty), g, WHITE);
+    if !hint.is_empty() {
+        let g = wrapped(ui, hint, f_reg(12.5), dim(), tw, 1);
+        ui.painter().galley(Pos2::new(r.left() + 14.0, r.top() + 34.0), g, WHITE);
+    }
+    ui.painter().line_segment([Pos2::new(r.left() + 14.0, r.bottom()), Pos2::new(r.right() - 14.0, r.bottom())], egui::Stroke::new(1.0, Color32::from_white_alpha(14)));
+    (r, resp)
+}
+
+/// iOS-style switch at the right edge of `r`.
+fn switch(ui: &egui::Ui, r: Rect, on: bool, accent: Color32, id: &str) {
+    let t = ui.ctx().animate_bool_with_time(egui::Id::new(("sw", id)), on, 0.16);
+    let track = Rect::from_center_size(Pos2::new(r.right() - 40.0, r.center().y), Vec2::new(46.0, 26.0));
+    let off = Color32::from_white_alpha(40);
+    let col = Color32::from_rgba_unmultiplied(
+        (off.r() as f32 + (accent.r() as f32 - off.r() as f32) * t) as u8,
+        (off.g() as f32 + (accent.g() as f32 - off.g() as f32) * t) as u8,
+        (off.b() as f32 + (accent.b() as f32 - off.b() as f32) * t) as u8,
+        (off.a() as f32 + (255.0 - off.a() as f32) * t) as u8,
+    );
+    ui.painter().rect_filled(track, 13.0, col);
+    let x = track.left() + 13.0 + (track.width() - 26.0) * t;
+    ui.painter().circle_filled(Pos2::new(x, track.center().y + 1.0), 11.0, Color32::from_black_alpha(50));
+    ui.painter().circle_filled(Pos2::new(x, track.center().y), 10.5, WHITE);
+}
+
+fn trailing(ui: &egui::Ui, r: Rect, text: &str) {
+    ui.painter().text(Pos2::new(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, format!("{text}  ›"), f_reg(13.5), dim());
+}
+
+impl App {
+    pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui, st: &soloist::State) {
+        if !self.out_loaded {
+            self.out_loaded = true;
+            self.out_devices = crate::audio::devices();
+        }
+        let accent = rgb(self.accent);
+        let mut acts: Vec<PA> = Vec::new();
+        egui::ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
+            ui.label(egui::RichText::new("Ayarlar").font(f_serif(42.0)).color(WHITE));
+
+            // ---------------------------------------------------------- look
+            section(ui, "GÖRÜNÜM");
+            let auto = self.settings.accent.is_none();
+            let (r, resp) = row(ui, "acc-auto", "Rengi kapak fotoğrafından al", "Şarkı değişince uygulamanın rengi de değişir");
+            switch(ui, r, auto, accent, "acc-auto");
+            if resp.clicked() {
+                acts.push(if auto { PA::AccentPin } else { PA::AccentAuto });
+            }
+            // profiles as chips + actions
+            let w = W.min(ui.available_width());
+            let (r, _) = ui.allocate_exact_size(Vec2::new(w, 58.0), Sense::hover());
+            let mut x = r.left() + 14.0;
+            let cy = r.center().y;
+            for (i, (name, c)) in self.settings.profiles.iter().enumerate() {
+                let g = wrapped(ui, name, f_semi(13.0), WHITE, 140.0, 1);
+                let cw = 34.0 + g.size().x + 14.0;
+                if x + cw > r.right() - 150.0 {
+                    break;
+                }
+                let chip = Rect::from_min_size(Pos2::new(x, cy - 17.0), Vec2::new(cw, 34.0));
+                let resp = ui.interact(chip, egui::Id::new(("set-prof", i)), Sense::click());
+                let on = self.settings.accent.is_some_and(|a| (0..3).all(|k| (a[k] - c[k]).abs() < 0.01));
+                ui.painter().rect_filled(chip, 17.0, Color32::from_white_alpha(if on { 40 } else if resp.hovered() { 28 } else { 16 }));
+                if on {
+                    ui.painter().rect_stroke(chip, 17.0, egui::Stroke::new(1.0, Color32::from_white_alpha(130)), egui::StrokeKind::Inside);
+                }
+                ui.painter().circle_filled(Pos2::new(chip.left() + 18.0, cy), 7.5, rgb(*c));
+                ui.painter().galley(Pos2::new(chip.left() + 32.0, cy - g.size().y / 2.0), g, WHITE);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    acts.push(PA::Profile(*c));
+                }
+                x += cw + 8.0;
+            }
+            if self.settings.profiles.is_empty() {
+                ui.painter().text(Pos2::new(x, cy), Align2::LEFT_CENTER, "Kayıtlı renk profili yok", f_reg(13.5), faint());
+            }
+            let pick = Rect::from_min_size(Pos2::new(r.right() - 150.0, cy - 18.0), Vec2::new(136.0, 36.0));
+            if pill_btn(ui, "set-pick", pick, crate::menus::I_EDIT, "Renk seç…", None) {
+                acts.push(PA::AccentPick);
+            }
+            let (r, resp) = row(ui, "viz", "Görselleştirici", "Windows ses çıkışından gerçek spektrum ve seviye göstergesi");
+            switch(ui, r, self.settings.visualizer, accent, "viz");
+            if resp.clicked() {
+                acts.push(PA::Visualizer);
+            }
+
+            // ---------------------------------------------------------- playback
+            section(ui, "ÇALMA");
+            let (r, resp) = row(ui, "fade", "Yumuşak geçiş", "Şarkının son 4 saniyesi kısılır, yenisi yavaşça açılır");
+            switch(ui, r, self.settings.fade, accent, "fade");
+            if resp.clicked() {
+                acts.push(PA::Fade);
+            }
+            let (r, resp) = row(ui, "bp", "Kayıpsız ses seviyesi", "Soloist %100'de kalır, sesi Windows ayarlar (sayısal kayıp olmaz)");
+            switch(ui, r, self.settings.bitperfect, accent, "bp");
+            if resp.clicked() {
+                acts.push(PA::BitPerfect);
+            }
+            let cur = self.settings.audio_device.clone();
+            let cur_name = cur.as_ref().and_then(|id| self.out_devices.iter().find(|d| &d.id == id).map(|d| d.name.clone())).unwrap_or_else(|| "Windows varsayılanı".into());
+            let (r, resp) = row(ui, "out", "Ses çıkışı", &format!("Şu an: {cur_name}"));
+            trailing(ui, r, if self.out_open { "Gizle" } else { "Değiştir" });
+            if resp.clicked() {
+                self.out_open = !self.out_open;
+                if self.out_open {
+                    self.out_devices = crate::audio::devices();
+                }
+            }
+            if self.out_open {
+                let mut list: Vec<(Option<String>, String)> = vec![(None, "Windows varsayılanı".into())];
+                list.extend(self.out_devices.iter().map(|d| (Some(d.id.clone()), d.name.clone())));
+                for (i, (id, name)) in list.into_iter().enumerate() {
+                    let w = W.min(ui.available_width());
+                    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 40.0), Sense::click());
+                    let on = id == cur;
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r.shrink2(Vec2::new(24.0, 2.0)), 10.0, Color32::from_white_alpha(14));
+                    }
+                    ui.painter().text(Pos2::new(r.left() + 46.0, r.center().y), Align2::CENTER_CENTER, I_VOLUME, f_icon(13.0), if on { accent } else { dim() });
+                    ui.painter().text(Pos2::new(r.left() + 66.0, r.center().y), Align2::LEFT_CENTER, &name, f_semi(14.0), if on { accent } else { WHITE });
+                    if on {
+                        ui.painter().text(Pos2::new(r.right() - 40.0, r.center().y), Align2::CENTER_CENTER, crate::menus::I_CHECK, f_icon(12.0), accent);
+                    }
+                    let _ = i;
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                        acts.push(PA::Out(id));
+                    }
+                }
+            }
+
+            // ---------------------------------------------------------- app
+            section(ui, "UYGULAMA");
+            let (r, resp) = row(ui, "tray", "Kapatınca tepside çalmaya devam et", "Pencere kapanır, müzik ve tepsi simgesi kalır");
+            switch(ui, r, self.settings.close_to_tray, accent, "tray");
+            if resp.clicked() {
+                acts.push(PA::TrayClose);
+            }
+            let auto_on = crate::tray::autostart_enabled();
+            let (r, resp) = row(ui, "auto", "Windows ile başlat", "Açılışta tepside sessizce başlar");
+            switch(ui, r, auto_on, accent, "auto");
+            if resp.clicked() {
+                acts.push(PA::Autostart);
+            }
+
+            // ---------------------------------------------------------- accounts
+            section(ui, "BAĞLANTILAR");
+            let dc = if !self.discord.enabled() {
+                "Kurulmadı"
+            } else if self.discord.connected() {
+                "Bağlı"
+            } else {
+                "Discord kapalı"
+            };
+            let (r, resp) = row(ui, "dc", "Discord “Dinliyor” durumu", "");
+            trailing(ui, r, dc);
+            if resp.clicked() {
+                acts.push(PA::Discord);
+            }
+            let lfm = match self.lastfm.status() {
+                crate::lastfm::LfmStatus::Connected(u) => format!("Bağlı: {u}"),
+                crate::lastfm::LfmStatus::Authorizing => "Onay bekleniyor".into(),
+                crate::lastfm::LfmStatus::Error(_) => "Hata".into(),
+                _ => "Kurulmadı".into(),
+            };
+            let (r, resp) = row(ui, "lfm", "Last.fm", "");
+            trailing(ui, r, &lfm);
+            if resp.clicked() {
+                acts.push(PA::Go(View::Setup));
+            }
+            let (r, resp) = row(ui, "setup", "Soloist, API anahtarı ve Spotify hesabı", if st.connected { "Soloist çalışıyor" } else { "Soloist'e bağlanılamıyor" });
+            trailing(ui, r, "Kurulum");
+            if resp.clicked() {
+                acts.push(PA::Go(View::Setup));
+            }
+
+            // ---------------------------------------------------------- about
+            section(ui, "HAKKINDA");
+            let (r, resp) = row(ui, "about", &format!("Müzik {}", env!("CARGO_PKG_VERSION")), "github.com/Burqk1/muzik");
+            trailing(ui, r, "GitHub");
+            if resp.clicked() {
+                crate::webapi::open_browser("https://github.com/Burqk1/muzik/releases");
+            }
+            ui.add_space(40.0);
+        });
+        for a in acts {
+            self.run_pa(a, st);
+        }
+    }
+}

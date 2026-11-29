@@ -15,6 +15,7 @@ mod lyrics;
 mod menus;
 mod podcasts;
 mod settings;
+mod settings_page;
 mod setup;
 mod smtc;
 mod soloist;
@@ -215,6 +216,7 @@ pub enum View {
     Setup,
     Show(String),
     Stats,
+    Settings,
 }
 
 /// Work collected while drawing (the store lock is held then) and run after.
@@ -309,6 +311,8 @@ pub struct App {
     stats: Option<stats::Stats>,
     /// accent the menu style was last tinted with
     menu_accent: [f32; 3],
+    out_loaded: bool,
+    out_open: bool,
 }
 
 impl App {
@@ -429,6 +433,8 @@ impl App {
             lfm_secret: String::new(),
             stats: Some(stats::Stats::new(cc.egui_ctx.clone())),
             menu_accent: [-1.0; 3],
+            out_loaded: false,
+            out_open: false,
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -881,6 +887,10 @@ impl App {
         p.circle_filled(Pos2::new(side.left() + 30.0, side.top() + 34.0), 11.0, accent);
         p.text(Pos2::new(side.left() + 30.0, side.top() + 34.0), Align2::CENTER_CENTER, I_MUSIC, f_icon(11.0), Color32::from_rgb(16, 14, 22));
         p.text(Pos2::new(side.left() + 50.0, side.top() + 33.0), Align2::LEFT_CENTER, "Müzik", f_serif(25.0), WHITE);
+        let on = self.view == View::Settings;
+        if icon_btn(ui, "nav-settings", Pos2::new(side.right() - 30.0, side.top() + 34.0), 16.0, menus::I_SETTINGS, 15.0, if on { WHITE } else { dim() }) {
+            self.acts.push(Act::Go(View::Settings));
+        }
         p.line_segment([Pos2::new(side.right() + 2.0, side.top() + 16.0), Pos2::new(side.right() + 2.0, side.bottom() - 8.0)], egui::Stroke::new(1.0, Color32::from_white_alpha(22)));
 
         let items: [(&str, &str, View); 5] = [(I_HOME, "Ana Sayfa", View::Home), (I_SEARCH, "Ara", View::Search), (I_LIBRARY, "Kütüphane", View::Library(self.lib_tab)), (menus::I_PEOPLE, "Jam", View::Jam), (I_LIST, "İstatistik", View::Stats)];
