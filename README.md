@@ -4,7 +4,7 @@
 
 <p align="center">
   Windows için hafif, cam görünümlü bir Spotify + YouTube müzik istemcisi.<br>
-  Rust ile yazıldı · resmi Spotify bileşenleriyle çalar · 9 MB kurulum
+  Rust ile yazıldı · resmi Spotify bileşenleriyle çalar · 10 MB kurulum
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 | Açılış | **0,13 sn** | 0,88 sn |
 | Bellek (Görev Yöneticisi) | **~17 MB** | ~1.060 MB |
 | İşlemci (Görev Yöneticisi, toplam) | **%0,1–0,6** | ~%1 |
-| Kurulum boyutu | **9 MB** (+31 MB Soloist) | 444 MB |
+| Kurulum boyutu | **10 MB** (+31 MB Soloist) | 444 MB |
 
 <sub>Aynı bilgisayarda (8 çekirdek) ölçüldü; Mood müzik çalarken, Spotify boşta beklerken. Açılışta ve Mood'u aktif kullanırken bellek geçici olarak yükselir (en fazla ~130 MB). Bunun çoğu ekran kartı sürücüsünün tek seferlik yüküdür; Mood'un kendi kodu ~8 MB. Mood odakta olmadığında kullanılmayan belleği birkaç saniye içinde Windows'a geri verir. Bir YouTube videosu oynarken Windows'un video bileşeni (WebView2) ~360 MB daha kullanır; video kapanınca bu bellek geri verilir. "Mümkünse Spotify'dan çal" ayarı açıkken Spotify'da bulunan şarkılarda video hiç açılmaz.</sub>
 
