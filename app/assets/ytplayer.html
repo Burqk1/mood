@@ -1,0 +1,92 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #000; overflow: hidden; }
+  #p { width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<div id="p"></div>
+<script>
+  // Mood YouTube host page (app/src/ytplayer.rs). Official IFrame Player API only.
+  // The player fills the whole webview; nothing is drawn over it and its
+  // chrome/branding is left as YouTube renders it.
+  // Rust -> JS: window.moodCmd({op: ...}); JS -> Rust: ipc.postMessage(JSON).
+  var player = null;
+  var ready = false;
+  var vol = 100;        // last volume we set (getVolume lags inside the iframe)
+  var fadeT = null;
+  var state = -1;
+
+  function send(o) { try { window.ipc.postMessage(JSON.stringify(o)); } catch (e) {} }
+  window.onerror = function (m, s, l) { send({ ev: "jserror", msg: String(m) + " @" + l }); };
+
+  var tag = document.createElement("script");
+  tag.src = "https://www.youtube.com/iframe_api";
+  tag.onerror = function () { send({ ev: "apifail" }); };
+  document.head.appendChild(tag);
+
+  function time() {
+    if (!player || !player.getCurrentTime) return;
+    send({ ev: "time", t: player.getCurrentTime() || 0, d: player.getDuration() || 0 });
+  }
+
+  function setVol(v) {
+    vol = Math.max(0, Math.min(100, Math.round(v)));
+    player.setVolume(vol);
+  }
+
+  function stopFade() { if (fadeT !== null) { clearInterval(fadeT); fadeT = null; } }
+
+  // Smoothstep volume ramp, run entirely in the page so Rust does not need a timer.
+  function fade(to, ms) {
+    stopFade();
+    var from = vol, t0 = performance.now();
+    if (!(ms > 0)) { setVol(to); send({ ev: "fade_done", v: vol }); return; }
+    fadeT = setInterval(function () {
+      var k = Math.min(1, (performance.now() - t0) / ms);
+      setVol(from + (to - from) * (k * k * (3 - 2 * k)));
+      if (k >= 1) { stopFade(); send({ ev: "fade_done", v: vol }); }
+    }, 40);
+  }
+
+  function onYouTubeIframeAPIReady() {
+    player = new YT.Player("p", {
+      width: "100%",
+      height: "100%",
+      playerVars: { origin: location.origin, playsinline: 1, rel: 0, enablejsapi: 1 },
+      events: {
+        onReady: function () { ready = true; player.unMute(); send({ ev: "ready" }); },
+        onStateChange: function (e) { state = e.data; send({ ev: "state", v: e.data }); time(); },
+        onError: function (e) { send({ ev: "error", v: e.data }); },
+        onAutoplayBlocked: function () { send({ ev: "autoplay_blocked" }); }
+      }
+    });
+    // Position updates only while playing/buffering: no IPC traffic (and no
+    // Rust repaints) while paused or idle.
+    setInterval(function () { if (state === 1 || state === 3) time(); }, 250);
+  }
+
+  window.moodCmd = function (c) {
+    if (!ready) { send({ ev: "jserror", msg: "player not ready for " + c.op }); return; }
+    switch (c.op) {
+      case "load":
+        stopFade();
+        setVol(c.vol);
+        if (c.play) player.loadVideoById({ videoId: c.id, startSeconds: c.start || 0 });
+        else player.cueVideoById({ videoId: c.id, startSeconds: c.start || 0 });
+        break;
+      case "play": player.playVideo(); break;
+      case "pause": player.pauseVideo(); break;
+      case "stop": stopFade(); player.stopVideo(); break;
+      case "seek": player.seekTo(c.t, true); time(); break;
+      case "vol": stopFade(); setVol(c.v); break;
+      case "fade": fade(c.v, c.ms); break;
+    }
+  };
+</script>
+</body>
+</html>
