@@ -1,6 +1,6 @@
 [package]
 name = "muzik"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 description = "Liquid Glass music player UI on top of Spotify Soloist (official headless client)"
 license = "GPL-3.0-or-later"

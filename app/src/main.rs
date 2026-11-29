@@ -278,6 +278,8 @@ pub struct App {
     lfm_key: String,
     lfm_secret: String,
     stats: Option<stats::Stats>,
+    /// accent the menu style was last tinted with
+    menu_accent: [f32; 3],
 }
 
 impl App {
@@ -397,6 +399,7 @@ impl App {
             lfm_key: String::new(),
             lfm_secret: String::new(),
             stats: Some(stats::Stats::new(cc.egui_ctx.clone())),
+            menu_accent: [-1.0; 3],
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -1149,6 +1152,23 @@ impl eframe::App for App {
             if tray::started_with_tray_flag() {
                 tray::hide_window();
             }
+        }
+
+        // context menus follow the album tint, like the glass popups
+        if (0..3).any(|i| (self.accent[i] - self.menu_accent[i]).abs() > 0.02) {
+            self.menu_accent = self.accent;
+            let a = self.accent;
+            let fill = Color32::from_rgb((36.0 + a[0] * 26.0) as u8, (34.0 + a[1] * 22.0) as u8, (44.0 + a[2] * 28.0) as u8);
+            let hover = Color32::from_rgba_unmultiplied((a[0] * 255.0) as u8, (a[1] * 255.0) as u8, (a[2] * 255.0) as u8, 70);
+            ctx.all_styles_mut(|s| {
+                s.visuals.window_fill = fill;
+                s.visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(52));
+                s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 12], blur: 34, spread: 2, color: Color32::from_black_alpha(170) };
+                s.visuals.widgets.hovered.weak_bg_fill = hover;
+                s.visuals.widgets.open.weak_bg_fill = hover;
+                s.visuals.widgets.active.weak_bg_fill = hover.gamma_multiply(1.4);
+                s.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(30));
+            });
         }
 
         // a few attempts only: the window may not exist on the first frames
