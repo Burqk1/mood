@@ -373,7 +373,11 @@ impl App {
                 // queue items: skip forward to it
                 let it = &st.upcoming[qi];
                 let uri = it.row.as_ref().map(|r| r.uri.clone()).filter(|u| !u.is_empty()).unwrap_or_else(|| it.uri.clone());
-                if it.source != "queue" && !st.context_uri.is_empty() && !uri.is_empty() {
+                // Spotify only accepts a start offset for album and playlist contexts;
+                // anything else (artist, collection, station, ad-hoc list) answers
+                // "400 Invalid context uri", so skip forward instead.
+                let offset_ok = st.context_uri.starts_with("spotify:album:") || st.context_uri.starts_with("spotify:playlist:");
+                if it.source != "queue" && offset_ok && !uri.is_empty() {
                     self.acts.push(Act::PlayCtx(st.context_uri.clone(), Some(uri)));
                 } else {
                     for _ in 0..=qi {
