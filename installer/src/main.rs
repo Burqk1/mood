@@ -19,25 +19,26 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
-    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ, RRF_SUBKEY_WOW6432KEY,
+    RRF_SUBKEY_WOW6464KEY,
 };
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, SHGetKnownFolderPath,
+    FOLDERID_Desktop, FOLDERID_LocalAppData, FOLDERID_Programs, FOLDERID_RoamingAppData, SHGetKnownFolderPath, ShellExecuteW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, IDYES, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONQUESTION, MB_OK,
-    MB_SETFOREGROUND, MB_YESNO,
+    MB_SETFOREGROUND, MB_YESNO, SW_SHOWNORMAL,
 };
 
 /// The app itself, embedded at build time (see build.rs / MUZIK_EXE).
 static APP_EXE: &[u8] = include_bytes!(env!("MUZIK_EXE_PATH"));
 
-const APP_VERSION: &str = "0.6.1";
+const APP_VERSION: &str = "0.7.0";
 const TITLE: &str = "Mood Kurulum";
 const UNINST_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Mood";
 /// the app was called "Müzik" before 0.6: its install is replaced
@@ -341,6 +342,70 @@ impl Drop for Key {
     }
 }
 
+// ---------------------------------------------------------------- WebView2
+
+/// Microsoft Edge WebView2 Evergreen Runtime client id (EdgeUpdate).
+const WEBVIEW2_CLIENT: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+/// Microsoft's official Evergreen bootstrapper link. Only opened in the
+/// browser on request; the installer never downloads or runs anything.
+const WEBVIEW2_URL: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+
+/// A `pv` value that means "installed": not empty and not 0.0.0.0.
+fn webview2_pv_ok(pv: &str) -> bool {
+    let pv = pv.trim();
+    !pv.is_empty() && pv != "0.0.0.0"
+}
+
+/// REG_SZ value, or None when the key / value is missing.
+fn reg_str(root: HKEY, sub: &str, name: &str, flags: u32) -> Option<String> {
+    let (sub, name) = (w(sub), w(name));
+    let mut buf = vec![0u16; 128];
+    let mut size = (buf.len() * 2) as u32;
+    let rc = unsafe { RegGetValueW(root, sub.as_ptr(), name.as_ptr(), RRF_RT_REG_SZ | flags, null_mut(), buf.as_mut_ptr() as *mut c_void, &mut size) };
+    if rc != 0 {
+        return None;
+    }
+    let n = (size as usize / 2).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..n]);
+    Some(s.trim_end_matches(char::from(0)).to_string())
+}
+
+/// Is the WebView2 runtime installed (per machine, either registry view, or per user)?
+fn webview2_installed() -> bool {
+    let wow = format!(r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}");
+    let native = format!(r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}");
+    let user = format!(r"Software\Microsoft\EdgeUpdate\Clients\{WEBVIEW2_CLIENT}");
+    let checks: [(HKEY, &str, u32); 5] = [
+        (HKEY_LOCAL_MACHINE, &wow, 0),
+        (HKEY_LOCAL_MACHINE, &native, RRF_SUBKEY_WOW6432KEY),
+        (HKEY_LOCAL_MACHINE, &native, RRF_SUBKEY_WOW6464KEY),
+        (HKEY_CURRENT_USER, &user, RRF_SUBKEY_WOW6432KEY),
+        (HKEY_CURRENT_USER, &user, RRF_SUBKEY_WOW6464KEY),
+    ];
+    checks.iter().any(|(root, sub, flags)| reg_str(*root, sub, "pv", *flags).is_some_and(|pv| webview2_pv_ok(&pv)))
+}
+
+fn open_url(url: &str) {
+    unsafe {
+        ShellExecuteW(null_mut(), w("open").as_ptr(), w(url).as_ptr(), null(), null(), SW_SHOWNORMAL);
+    }
+}
+
+/// No WebView2: a short note, and on "Yes" the official page in the browser.
+/// Spotify works without it, so the install goes on either way.
+fn webview2_note() {
+    if webview2_installed() {
+        return;
+    }
+    let note = [
+        "YouTube şarkıları için Microsoft Edge WebView2 Runtime gerekir ve bu bilgisayarda bulunamadı. Spotify bunsuz da çalışır.",
+        "Microsoft'un resmi indirme sayfası tarayıcıda açılsın mı? Kurulum her durumda sürer.",
+    ];
+    if ask(&note.join("\n\n")) {
+        open_url(WEBVIEW2_URL);
+    }
+}
+
 // ---------------------------------------------------------------- install
 
 fn install() -> Result<(), String> {
@@ -359,6 +424,7 @@ fn install() -> Result<(), String> {
     if !ask(&question) {
         return Ok(());
     }
+    webview2_note();
 
     kill_in(&["Mood.exe"], &[dir.clone()]);
     cleanup_legacy();
