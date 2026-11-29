@@ -118,6 +118,8 @@ struct YtKeyUi {
     msg: String,
     /// last time the clipboard was checked for a key
     last_peek: f64,
+    /// the clipboard key was taken once; don't put it back after the user clears it
+    peeked: bool,
 }
 
 impl App {
@@ -197,7 +199,7 @@ impl App {
             child.add(egui::TextEdit::singleline(&mut k.draft).hint_text("AIza…").password(true).font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
             // A copied Google key is picked up on its own (checked once a second).
             let now = ui.input(|i| i.time);
-            let auto = k.draft.is_empty() && now - k.last_peek > 1.0;
+            let auto = !k.peeked && k.draft.is_empty() && now - k.last_peek > 1.0;
             if auto {
                 k.last_peek = now;
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
@@ -205,6 +207,7 @@ impl App {
             if auto {
                 if let Some(t) = clipboard_text().map(|t| t.trim().to_string()).filter(|t| crate::youtube::looks_like_key(t)) {
                     k.draft = t;
+                    k.peeked = true;
                     k.msg = "Anahtar panodan alındı, “Kaydet”e bas".into();
                 }
             }
