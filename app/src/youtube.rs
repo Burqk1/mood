@@ -697,3 +697,37 @@ mod tests {
         assert!(!format!("{:?}", YouTubeSource::new("AIzaSECRETSECRET", true)).contains("SECRET"));
     }
 }
+
+/// Video id from a pasted YouTube link (watch, youtu.be, music.youtube.com,
+/// shorts, embed, live). Plain words are never taken as ids.
+pub fn video_id_from_url(q: &str) -> Option<String> {
+    let q = q.trim();
+    if !q.contains("youtu") {
+        return None;
+    }
+    let cand = if let Some(i) = q.find("v=") {
+        // only the `v=` parameter, not e.g. `list=…&v=` look-alikes inside other values
+        let pre = &q[..i];
+        if pre.ends_with('?') || pre.ends_with('&') { Some(&q[i + 2..]) } else { None }
+    } else {
+        None
+    }
+    .or_else(|| ["youtu.be/", "/shorts/", "/embed/", "/live/"].iter().find_map(|m| q.find(m).map(|i| &q[i + m.len()..])))?;
+    let id: String = cand.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    (id.len() == 11).then_some(id)
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::video_id_from_url as f;
+    #[test]
+    fn links() {
+        assert_eq!(f("https://www.youtube.com/watch?v=F05Vugxb_c0&list=LL&index=4").as_deref(), Some("F05Vugxb_c0"));
+        assert_eq!(f("https://youtu.be/F05Vugxb_c0?si=x").as_deref(), Some("F05Vugxb_c0"));
+        assert_eq!(f("https://music.youtube.com/watch?v=F05Vugxb_c0").as_deref(), Some("F05Vugxb_c0"));
+        assert_eq!(f("youtube.com/shorts/F05Vugxb_c0").as_deref(), Some("F05Vugxb_c0"));
+        assert_eq!(f("https://www.youtube.com/watch?list=LL&v=F05Vugxb_c0").as_deref(), Some("F05Vugxb_c0"));
+        assert_eq!(f("Mesafe Serdar Ortaç"), None);
+        assert_eq!(f("https://www.youtube.com/playlist?list=LL"), None);
+    }
+}

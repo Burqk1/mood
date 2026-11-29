@@ -1284,12 +1284,18 @@ impl App {
         if !resp.has_focus() && self.search_text.is_empty() {
             resp.request_focus();
         }
+        // a pasted YouTube link goes straight to YouTube (no Spotify search)
+        let yt_link = crate::youtube::video_id_from_url(&self.search_text).is_some();
         if resp.changed() {
-            self.search_due = Some(Instant::now() + Duration::from_millis(350));
-            self.yt_search_typed(false);
+            if !yt_link {
+                self.search_due = Some(Instant::now() + Duration::from_millis(350));
+            }
+            self.yt_search_typed(yt_link);
         }
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            self.search_due = Some(Instant::now());
+            if !yt_link {
+                self.search_due = Some(Instant::now());
+            }
             self.yt_search_typed(true);
         }
         ui.add_space(14.0);
@@ -1316,6 +1322,14 @@ impl App {
             }
             ui.add_space(10.0);
         }
+        if yt_link {
+            drop(store);
+            if !self.yt_ready() {
+                ui.label(egui::RichText::new("YouTube bağlantısını açmak için Ayarlar → Kaynaklar'dan YouTube'u aç ve anahtarı kaydet.").font(f_reg(15.0)).color(dim()));
+            }
+            self.yt_search_section(ui, current);
+            return;
+        }
         let Some((q, res)) = store.search.clone() else {
             drop(store);
             ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));
@@ -1340,6 +1354,8 @@ impl App {
                     self.play_row(&res.tracks, i, None);
                 }
             }
+            // YouTube right under the songs, not below every card grid
+            self.yt_search_section(ui, current);
             if !res.artists.is_empty() {
                 section(ui, "Sanatçılar");
                 self.card_grid(ui, "s-art", &res.artists, 10, "");
@@ -1355,7 +1371,6 @@ impl App {
             if res.tracks.is_empty() && res.artists.is_empty() && res.albums.is_empty() && res.playlists.is_empty() {
                 ui.label(egui::RichText::new(format!("“{q}” için sonuç yok")).font(f_reg(15.0)).color(dim()));
             }
-            self.yt_search_section(ui, current);
             ui.add_space(30.0);
         });
     }

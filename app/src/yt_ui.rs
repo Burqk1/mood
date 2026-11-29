@@ -606,7 +606,11 @@ impl App {
         let src = YouTubeSource::from_settings(&self.settings);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let r = src.search_videos(&q, 10, false);
+            // a pasted link costs 1 unit (videos.list) instead of a 100-unit search
+            let r = match crate::youtube::video_id_from_url(&q) {
+                Some(id) => src.videos(&[id]).and_then(|v| if v.is_empty() { Err("Bu YouTube videosu bulunamadı (silinmiş ya da gizli olabilir).".into()) } else { Ok(v) }),
+                None => src.search_videos(&q, 10, false),
+            };
             let mut s = slot.lock().unwrap();
             if s.q != q {
                 return;
