@@ -1,0 +1,54 @@
+name: Build & Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            app -> target
+            installer -> target
+
+      - name: Build app
+        working-directory: app
+        run: cargo build --release
+
+      - name: Build installer
+        working-directory: installer
+        env:
+          MUZIK_EXE: ${{ github.workspace }}\app\target\release\muzik.exe
+        run: cargo build --release
+
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item installer\target\release\Muzik-Setup.exe dist\Muzik-Setup.exe
+          (Get-FileHash dist\Muzik-Setup.exe -Algorithm SHA256).Hash | Out-File -Encoding ascii dist\Muzik-Setup.exe.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Muzik-Setup
+          path: dist/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Muzik-Setup.exe
+            dist/Muzik-Setup.exe.sha256
+          generate_release_notes: true
