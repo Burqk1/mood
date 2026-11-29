@@ -169,6 +169,27 @@ pub fn clamp_rect(r: egui::Rect) -> (egui::Rect, bool) {
     (egui::Rect::from_min_size(r.min, egui::vec2(w, h)), grown)
 }
 
+/// Page commands for a visibility change: (play, pause). Hiding always
+/// pauses (no audio without the video); showing resumes only what the user
+/// wants playing.
+pub fn visibility_cmds(visible: bool, wish: bool) -> (bool, bool) {
+    if visible {
+        (wish, false)
+    } else {
+        (false, true)
+    }
+}
+
+/// Does this state event mean the user (or the video) stopped playback, so a
+/// later `show` must not resume it? `ours`: we paused it by hiding just now.
+pub fn user_stopped(s: PlayerState, shown: bool, ours: bool) -> bool {
+    match s {
+        PlayerState::Ended => true,
+        PlayerState::Paused => shown && !ours,
+        _ => false,
+    }
+}
+
 /// Logical egui rect -> physical (x, y, w, h) in the parent's client area.
 pub fn to_physical(r: egui::Rect, ppp: f32) -> (i32, i32, u32, u32) {
     let x0 = (r.min.x * ppp).round();
@@ -192,6 +213,20 @@ fn open_external(url: &str) {
         use std::os::windows::process::CommandExt;
         let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).creation_flags(0x0800_0000).spawn();
     }
+}
+
+/// wry's own defaults (they are replaced, not extended, by custom args).
+const WRY_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
+
+/// WebView2 browser arguments. `MOOD_YT_ARGS` (debug builds) replaces them
+/// for measurements.
+fn browser_args() -> String {
+    if cfg!(debug_assertions) {
+        if let Ok(a) = std::env::var("MOOD_YT_ARGS") {
+            return a;
+        }
+    }
+    WRY_ARGS.to_string()
 }
 
 fn webview_dir() -> std::path::PathBuf {
@@ -226,8 +261,13 @@ pub struct YtPlayer {
     placed: bool,
     /// actual webview visibility last applied
     shown: bool,
-    /// play again when it becomes visible (it was paused by a hide)
-    resume_on_show: bool,
+    /// The user wants it playing (load/play set it, pause/end clear it). A
+    /// hide pauses the page but keeps this, so `show` resumes. It never
+    /// depends on the page's (lagging) state events: a quick hide/show/hide
+    /// used to read "paused" from the first hide and forget to resume.
+    wish: bool,
+    /// when the page was last paused by a hide (its Paused event is ours)
+    hidden_at: Option<std::time::Instant>,
     rect: Option<egui::Rect>,
     bounds: Option<(i32, i32, u32, u32)>,
     clamp_warned: bool,
@@ -281,7 +321,7 @@ impl YtPlayer {
         self.video = video_id.to_string();
         self.volume = volume.min(100);
         self.state = PlayerState::Unstarted;
-        self.resume_on_show = false;
+        self.wish = play;
         let load = PendingLoad { id: video_id.to_string(), start_ms, volume: self.volume, play };
         if self.wv.is_none() {
             self.create(ctx, window)?;
@@ -321,6 +361,7 @@ impl YtPlayer {
                     }
                 })
                 .with_url(PAGE_URL)
+                .with_additional_browser_args(browser_args())
                 .with_bounds(wry_rect(start))
                 // hidden until the first set_rect places it
                 .with_visible(false)
@@ -375,7 +416,8 @@ impl YtPlayer {
         self.video.clear();
         self.placed = false;
         self.shown = false;
-        self.resume_on_show = false;
+        self.wish = false;
+        self.hidden_at = None;
         self.bounds = None;
         self.rect = None;
     }
@@ -394,10 +436,8 @@ impl YtPlayer {
     }
 
     fn send_load(&mut self, l: PendingLoad) {
-        let play = l.play && self.visible_now();
-        if l.play && !play {
-            self.resume_on_show = true;
-        }
+        // (cued while hidden: `show` starts it, the wish is kept)
+        let play = self.wish && self.visible_now();
         self.js(json!({"op":"load", "id": l.id, "start": l.start_ms as f64 / 1000.0, "vol": l.volume, "play": play}));
     }
 
@@ -405,15 +445,14 @@ impl YtPlayer {
         self.want_visible && self.placed && !self.parent_hidden()
     }
 
-    /// Start/resume playback. Refused (returns false, resumes on `show`) while
-    /// the player is not visible.
+    /// Start/resume playback. While the player is not visible nothing plays
+    /// (returns false); it starts as soon as `show` makes it visible.
     pub fn play(&mut self) -> bool {
         if self.wv.is_none() {
             return false;
         }
+        self.wish = true;
         if !self.visible_now() {
-            eprintln!("ytplayer: play refused, player not visible");
-            self.resume_on_show = true;
             return false;
         }
         if let Some(l) = self.pending_load.as_mut() {
@@ -425,11 +464,16 @@ impl YtPlayer {
     }
 
     pub fn pause(&mut self) {
-        self.resume_on_show = false;
+        self.wish = false;
         if let Some(l) = self.pending_load.as_mut() {
             l.play = false;
         }
         self.js(json!({"op":"pause"}));
+    }
+
+    /// Does the user want it playing (also while hidden)?
+    pub fn wants_play(&self) -> bool {
+        self.wv.is_some() && self.wish
     }
 
     pub fn seek(&mut self, pos_ms: u64) {
@@ -521,25 +565,22 @@ impl YtPlayer {
             return;
         }
         self.shown = vis;
+        let (play, pause) = visibility_cmds(vis, self.wish);
         if vis {
             if let Some(wv) = &self.wv {
                 let _ = wv.set_visible(true);
             }
-            if std::mem::take(&mut self.resume_on_show) {
-                if let Some(l) = self.pending_load.as_mut() {
-                    l.play = true;
-                } else {
-                    self.js(json!({"op":"play"}));
-                }
-            }
         } else {
-            let was = self.state.active() || self.pending_load.as_ref().is_some_and(|l| l.play) || self.resume_on_show;
+            self.hidden_at = Some(std::time::Instant::now());
+        }
+        if play || pause {
             if let Some(l) = self.pending_load.as_mut() {
-                l.play = false;
+                l.play = play;
             } else {
-                self.js(json!({"op":"pause"}));
+                self.js(json!({"op": if play { "play" } else { "pause" }}));
             }
-            self.resume_on_show = was;
+        }
+        if !vis {
             if let Some(wv) = &self.wv {
                 let _ = wv.set_visible(false);
             }
@@ -574,7 +615,14 @@ impl YtPlayer {
                         self.js(c);
                     }
                 }
-                YtEvent::State(s) => self.state = *s,
+                YtEvent::State(s) => {
+                    self.state = *s;
+                    let ours = self.hidden_at.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1500));
+                    if user_stopped(*s, self.shown, ours) {
+                        // ended, or paused inside the player (a click on the video)
+                        self.wish = false;
+                    }
+                }
                 YtEvent::FadeDone(v) => self.volume = *v,
                 _ => {}
             }
@@ -605,6 +653,18 @@ pub fn run_debug(video: String) -> eframe::Result {
     };
     let vol = std::env::var("MOOD_YT_VOL").ok().and_then(|v| v.parse::<u8>().ok()).unwrap_or(20).min(100);
     let secs = std::env::var("MOOD_YT_SECS").ok().and_then(|v| v.parse::<f32>().ok());
+    // MOOD_YT_SCRIPT=move: big player, then a move/resize like Now Playing ->
+    // floating player, then quick hide/show flickers (logs every state change)
+    let script = std::env::var("MOOD_YT_SCRIPT").is_ok_and(|s| s == "move");
+    let opts = if script {
+        eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_title("Mood YouTube test").with_inner_size([760.0, 560.0]),
+            renderer: eframe::Renderer::Glow,
+            ..Default::default()
+        }
+    } else {
+        opts
+    };
     eframe::run_native(
         "Mood YouTube test",
         opts,
@@ -614,6 +674,8 @@ pub fn run_debug(video: String) -> eframe::Result {
                 video,
                 vol,
                 secs,
+                script,
+                step: 0,
                 t0: std::time::Instant::now(),
                 started: false,
                 pos: 0,
@@ -629,6 +691,8 @@ struct Debug {
     video: String,
     vol: u8,
     secs: Option<f32>,
+    script: bool,
+    step: u32,
     t0: std::time::Instant,
     started: bool,
     pos: u64,
@@ -660,6 +724,7 @@ impl eframe::App for Debug {
                     self.pos = pos_ms;
                     self.dur = dur_ms;
                 }
+                YtEvent::State(s) if self.script => self.note(format!("state {s:?} at {:.1}s", self.pos as f32 / 1000.0)),
                 YtEvent::Error(e) => {
                     let skip = e.skip_track();
                     self.note(format!("error {e:?} skip={skip}: {}", e.message()));
@@ -673,6 +738,39 @@ impl eframe::App for Debug {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if self.script {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            let t = self.t0.elapsed().as_secs_f32();
+            let a = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(640.0, 360.0));
+            let b = egui::Rect::from_min_size(egui::pos2(380.0, 330.0), egui::vec2(MIN_W, MIN_H));
+            let k = ((t - 6.0) / 0.5).clamp(0.0, 1.0);
+            let r = egui::Rect::from_min_max(a.min.lerp(b.min, k), a.max.lerp(b.max, k));
+            // steps: 9 s one-frame hide; 11 s hide/show/hide/show on consecutive frames
+            let hide = match self.step {
+                0 if t > 9.0 => true,
+                1 => false,
+                2 if t > 11.0 => true,
+                3 => false,
+                4 => true,
+                5 => false,
+                _ => {
+                    self.player.set_rect(r, ctx.pixels_per_point());
+                    self.player.show();
+                    egui::CentralPanel::default().show(ui, |ui| ui.label(format!("{:?} {:.1}s", self.player.state(), self.pos as f32 / 1000.0)));
+                    return;
+                }
+            };
+            self.step += 1;
+            if hide {
+                self.note(format!("script hide (state {:?})", self.player.state()));
+                self.player.pause_and_hide();
+            } else {
+                self.note(format!("script show (state {:?})", self.player.state()));
+                self.player.set_rect(r, ctx.pixels_per_point());
+                self.player.show();
+            }
+            return;
         }
         egui::CentralPanel::default().show(ui, |ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(MIN_W, MIN_H), egui::Sense::hover());
@@ -761,6 +859,41 @@ mod tests {
         assert_eq!(YtError::from_code(100), YtError::NotFound);
         assert!(!YtError::from_code(5).skip_track());
         assert!(!YtError::ApiUnavailable.skip_track());
+    }
+
+    #[test]
+    fn hide_pauses_show_resumes_only_a_wish() {
+        // hiding always pauses
+        assert_eq!(visibility_cmds(false, true), (false, true));
+        assert_eq!(visibility_cmds(false, false), (false, true));
+        // showing resumes only what the user wants playing
+        assert_eq!(visibility_cmds(true, true), (true, false));
+        assert_eq!(visibility_cmds(true, false), (false, false));
+        // a hide/show/hide/show flicker keeps resuming: the wish does not
+        // come from the page's state events (which lag behind)
+        let mut wish = true;
+        for vis in [false, true, false, true] {
+            let (play, _) = visibility_cmds(vis, wish);
+            // the Paused event of our own hide arrives late and is ignored
+            if user_stopped(PlayerState::Paused, vis, true) {
+                wish = false;
+            }
+            if vis {
+                assert!(play);
+            }
+        }
+        assert!(wish);
+    }
+
+    #[test]
+    fn who_stopped_playback() {
+        assert!(user_stopped(PlayerState::Ended, false, true));
+        // paused inside the visible player by a click
+        assert!(user_stopped(PlayerState::Paused, true, false));
+        // our own pause from hiding
+        assert!(!user_stopped(PlayerState::Paused, false, false));
+        assert!(!user_stopped(PlayerState::Paused, true, true));
+        assert!(!user_stopped(PlayerState::Buffering, true, false));
     }
 
     #[test]
