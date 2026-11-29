@@ -937,6 +937,7 @@ impl App {
                 }
             }
 
+            crate::spotify_pins::home_section(self, ui);
             if !store.recent.is_empty() {
                 section(ui, "Senin için karışımlar");
                 let mix_accent = self.accent;
@@ -1395,13 +1396,15 @@ impl App {
         }
         // a pasted YouTube link goes straight to YouTube (no Spotify search)
         let yt_link = crate::youtube::video_id_from_url(&self.search_text).is_some();
-        if resp.changed() {
+        // a pasted Spotify playlist link: pin/play card instead of a search
+        let sp_link = crate::spotify_pins::playlist_id(&self.search_text);
+        if resp.changed() && sp_link.is_none() {
             if !yt_link {
                 self.search_due = Some(Instant::now() + Duration::from_millis(350));
             }
             self.yt_search_typed(yt_link);
         }
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && sp_link.is_none() {
             remember_search(&self.search_text);
             if !yt_link {
                 self.search_due = Some(Instant::now());
@@ -1431,6 +1434,11 @@ impl App {
                 crate::webapi::open_browser(&format!("https://open.spotify.com/user/{uid}"));
             }
             ui.add_space(10.0);
+        }
+        if let Some(id) = sp_link {
+            drop(store);
+            crate::spotify_pins::search_card(self, ui, &id);
+            return;
         }
         if yt_link {
             drop(store);
