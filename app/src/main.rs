@@ -606,6 +606,10 @@ pub fn pill_btn(ui: &mut egui::Ui, id: &str, rect: Rect, icon: &str, label: &str
 
 /// Soft shadow under artwork, tinted with the artwork's own colour.
 pub fn tinted_shadow(p: &egui::Painter, r: Rect, rad: f32, tint: Color32, strength: f32) {
+    // let the soft edge spill sideways past the page clip (no hard cut at the left)
+    let mut p = p.clone();
+    let c = p.clip_rect();
+    p.set_clip_rect(Rect::from_min_max(Pos2::new(c.left() - 24.0, c.top()), Pos2::new(c.right() + 24.0, c.bottom())));
     for k in 1..=7 {
         let k = k as f32;
         let a = ((8.0 - k) * 4.2 * strength).clamp(0.0, 255.0) as u8;
