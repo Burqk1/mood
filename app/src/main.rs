@@ -32,6 +32,7 @@ mod setup;
 mod smart_lists;
 mod smtc;
 mod soloist;
+mod spotify_pins;
 mod source;
 mod stats;
 mod tray;
@@ -739,6 +740,7 @@ impl eframe::App for App {
             self.palette = extras::Palette::default();
         }
         self.collect_seen(&real);
+        spotify_pins::tick(self, &real);
 
         // Windows media overlay / media keys and Discord presence
         match &st.track {
