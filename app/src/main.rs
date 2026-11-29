@@ -7,12 +7,14 @@
 mod audio;
 mod cover;
 mod discord;
+mod dj;
 mod extras;
 mod glass;
 mod images;
 mod lastfm;
 mod lyrics;
 mod menus;
+mod mixes;
 mod podcasts;
 mod settings;
 mod settings_page;
@@ -313,6 +315,9 @@ pub struct App {
     menu_accent: [f32; 3],
     out_loaded: bool,
     out_open: bool,
+    setup_tick: Instant,
+    setup_zip: Option<std::path::PathBuf>,
+    setup_clip: Option<String>,
 }
 
 impl App {
@@ -435,6 +440,9 @@ impl App {
             menu_accent: [-1.0; 3],
             out_loaded: false,
             out_open: false,
+            setup_tick: Instant::now(),
+            setup_zip: None,
+            setup_clip: None,
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -1330,7 +1338,7 @@ impl eframe::App for App {
         // ---- layout + glass shapes
         let mini_rects = self.mini.then(|| App::mini_layout(rect));
         let (boxes, rads, art, queue, bar, side, main) = if let Some((art, card)) = mini_rects {
-            (vec![[card.center().x, card.center().y, card.width() / 2.0, card.height() / 2.0]], vec![26.0], art, None, card, Rect::NOTHING, Rect::NOTHING)
+            (vec![[card.center().x, card.center().y, card.width() / 2.0, card.height() / 2.0]], vec![18.0], art, None, card, Rect::NOTHING, Rect::NOTHING)
         } else if np {
             let queue = (rect.width() >= 1080.0).then(|| Rect::from_min_max(Pos2::new(rect.right() - 24.0 - 330.0, rect.top() + 52.0), Pos2::new(rect.right() - 24.0, rect.bottom() - 24.0)));
             let ca = Rect::from_min_max(rect.min, Pos2::new(queue.map_or(rect.right(), |q| q.left()), rect.bottom()));
@@ -1352,10 +1360,10 @@ impl eframe::App for App {
                 }
             }
             let mut b = vec![[bar.center().x, bar.center().y, bar.width() / 2.0, bar.height() / 2.0]];
-            let mut r = vec![34.0];
+            let mut r = vec![22.0];
             if let Some(q) = queue {
                 b.push([q.center().x, q.center().y, q.width() / 2.0, q.height() / 2.0]);
-                r.push(30.0);
+                r.push(20.0);
             }
             (b, r, art, queue, bar, Rect::NOTHING, Rect::NOTHING)
         } else {
@@ -1363,7 +1371,7 @@ impl eframe::App for App {
             let side = Rect::from_min_max(Pos2::new(rect.left() + m, rect.top() + m), Pos2::new(rect.left() + m + 276.0, bar.top() - m));
             let main = Rect::from_min_max(Pos2::new(side.right() + 28.0, rect.top() + m), Pos2::new(rect.right() - 28.0, bar.top() - m));
             let b = vec![[bar.center().x, bar.center().y, bar.width() / 2.0, bar.height() / 2.0]];
-            (b, vec![30.0], Rect::from_min_size(Pos2::ZERO, Vec2::ZERO), None, bar, side, main)
+            (b, vec![18.0], Rect::from_min_size(Pos2::ZERO, Vec2::ZERO), None, bar, side, main)
         };
         let pal_items = if self.palette.open && !self.mini { self.palette_items() } else { Vec::new() };
         let pal_rect = self.palette_rect(rect, pal_items.len());

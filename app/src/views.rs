@@ -288,6 +288,7 @@ impl App {
         let playing = !current.is_empty() && t.uri == current;
         let accent = rgb(self.accent);
         let liked = rc.liked.contains(&t.uri);
+        let gone = crate::webapi::is_unplayable(&t.uri);
         let heart_r = Rect::from_center_size(Pos2::new(r.right() - 82.0, r.center().y), Vec2::splat(30.0));
         let heart = ui.interact(heart_r, ui.make_persistent_id(("row-heart", &t.uri, i)), Sense::click());
         let hovered = resp.hovered() || heart.hovered();
@@ -296,7 +297,9 @@ impl App {
         }
         let num = Rect::from_min_size(r.min, Vec2::new(44.0, ROW_H));
         let over_num = hovered && ui.ctx().pointer_hover_pos().is_some_and(|p| num.contains(p));
-        if hovered {
+        if gone {
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, format!("{}", i + 1), f_mono(12.5), Color32::from_white_alpha(60));
+        } else if hovered {
             ui.painter().text(num.center(), Align2::CENTER_CENTER, I_PLAY, f_icon(13.0), WHITE);
         } else if playing {
             ui.painter().text(num.center(), Align2::CENTER_CENTER, I_VOLUME, f_icon(14.0), accent);
@@ -309,11 +312,16 @@ impl App {
         let x0 = art.right() + 14.0;
         let usable = w - (x0 - r.left()) - 110.0;
         let tw = usable * 0.56;
-        let g = wrapped(ui, &t.name, f_semi(15.0), if playing { accent } else { WHITE }, tw - 12.0, 1);
+        if gone {
+            ui.painter().rect_filled(art, 6.0, Color32::from_black_alpha(150));
+        }
+        let (c_title, c_sub) = if gone { (Color32::from_white_alpha(90), Color32::from_white_alpha(60)) } else { (if playing { accent } else { WHITE }, dim()) };
+        let g = wrapped(ui, &t.name, f_semi(15.0), c_title, tw - 12.0, 1);
         ui.painter().galley(Pos2::new(x0, r.top() + 9.0), g, WHITE);
-        let g = wrapped(ui, &t.artist_names(), f_reg(13.0), dim(), tw - 12.0, 1);
+        let g = wrapped(ui, &t.artist_names(), f_reg(13.0), c_sub, tw - 12.0, 1);
         ui.painter().galley(Pos2::new(x0, r.top() + 30.0), g, WHITE);
-        let g = wrapped(ui, &t.album, f_reg(13.5), dim(), usable - tw - 12.0, 1);
+        let album_txt = if gone { "Bu bölgede kullanılamıyor".to_string() } else { t.album.clone() };
+        let g = wrapped(ui, &album_txt, f_reg(13.5), c_sub, usable - tw - 12.0, 1);
         ui.painter().galley(Pos2::new(x0 + tw, r.center().y - 9.0), g, WHITE);
         ui.painter().text(Pos2::new(r.right() - 18.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(t.duration_ms as f64), f_mono(12.0), dim());
         if liked || hovered {
@@ -325,9 +333,10 @@ impl App {
             acts.push(Act::Like(t.clone(), !liked));
         }
         let mut ev = RowEv::None;
-        if resp.double_clicked() || (resp.clicked() && over_num) {
+        if !gone && (resp.double_clicked() || (resp.clicked() && over_num)) {
             ev = RowEv::Play;
         }
+        let resp = if gone { resp.on_hover_text("Spotify bu şarkıyı kaldırmış ya da burada çalınamıyor") } else { resp };
         let artists = t.artists.clone();
         let (uri, album_id, album) = (t.uri.clone(), t.album_id.clone(), t.album.clone());
         resp.context_menu(|ui| {
@@ -475,11 +484,14 @@ impl App {
     }
 
     fn play_row(&mut self, rows: &[TrackRow], i: usize, ctx_uri: Option<&str>) {
+        if crate::webapi::is_unplayable(&rows[i].uri) {
+            return;
+        }
         match ctx_uri {
             Some(c) if !c.is_empty() => self.acts.push(Act::PlayCtx(c.to_string(), Some(rows[i].uri.clone()))),
             _ => {
                 let end = (i + 100).min(rows.len());
-                self.acts.push(Act::PlayUris(rows[i..end].iter().map(|r| r.uri.clone()).collect(), 0));
+                self.acts.push(Act::PlayUris(rows[i..end].iter().filter(|r| !crate::webapi::is_unplayable(&r.uri)).map(|r| r.uri.clone()).collect(), 0));
             }
         }
     }
@@ -497,7 +509,8 @@ impl App {
             return;
         }
         let rows = n.div_ceil(cols);
-        let (grid, _) = ui.allocate_exact_size(Vec2::new(w, rows as f32 * (ch + gap)), Sense::hover());
+        let (grid, _) = ui.allocate_exact_size(Vec2::new(w, rows as f32 * (ch + gap) + 8.0), Sense::hover());
+        let grid = Rect::from_min_max(grid.min + Vec2::new(0.0, 8.0), grid.max);
         let accent = rgb(self.accent);
         for (i, c) in cards.iter().take(n).enumerate() {
             let r = Rect::from_min_size(grid.min + Vec2::new((i % cols) as f32 * (cw + gap), (i / cols) as f32 * (ch + gap)), Vec2::new(cw, ch));

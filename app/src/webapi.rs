@@ -222,10 +222,28 @@ fn best_image(imgs: &Value, want: u64) -> String {
     best.map(|b| b.1.to_string()).unwrap_or_default()
 }
 
+fn unplayable_set() -> &'static Mutex<std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// Tracks Spotify reports as not playable here (removed, region-locked…).
+pub fn is_unplayable(uri: &str) -> bool {
+    unplayable_set().lock().map(|s| s.contains(uri)).unwrap_or(false)
+}
+
 pub fn track_of(t: &Value) -> Option<TrackRow> {
     let uri = t["uri"].as_str()?;
     if !uri.starts_with("spotify:track:") && !uri.starts_with("spotify:episode:") {
         return None;
+    }
+    // only present when the request carries market=from_token
+    if let Ok(mut s) = unplayable_set().lock() {
+        if t["is_playable"].as_bool() == Some(false) {
+            s.insert(uri.to_string());
+        } else if t["is_playable"].as_bool() == Some(true) {
+            s.remove(uri);
+        }
     }
     Some(TrackRow {
         uri: uri.to_string(),
@@ -549,7 +567,7 @@ impl Api {
 
     fn load_liked(&self) {
         self.store.lock().unwrap().liked_loading = true;
-        let mut url = "/me/tracks?limit=50".to_string();
+        let mut url = "/me/tracks?limit=50&market=from_token".to_string();
         loop {
             match self.get(&url) {
                 Ok(v) => {
@@ -618,7 +636,7 @@ impl Api {
             ..Default::default()
         };
         // Development Mode only returns items for playlists the user owns or collaborates on
-        let mut url = format!("/playlists/{id}/items?limit=100");
+        let mut url = format!("/playlists/{id}/items?limit=100&market=from_token");
         loop {
             match self.get(&url) {
                 Ok(v) => {
@@ -640,7 +658,7 @@ impl Api {
     }
 
     fn album_page(&self, id: &str) -> Result<Page, String> {
-        let v = self.get(&format!("/albums/{id}"))?;
+        let v = self.get(&format!("/albums/{id}?market=from_token"))?;
         let image = best_image(&v["images"], 300);
         let small = best_image(&v["images"], 64);
         let artists: Vec<(String, String)> = v["artists"].as_array().map(|a| a.iter().map(|x| (x["name"].as_str().unwrap_or("").to_string(), x["id"].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default();
@@ -680,9 +698,24 @@ impl Api {
             uri: v["uri"].as_str().unwrap_or("").to_string(),
             ..Default::default()
         };
-        match self.get(&format!("/artists/{id}/albums?include_groups=album,single,compilation&limit=50")) {
-            Ok(a) => p.cards = a["items"].as_array().map(|x| x.iter().filter_map(|al| card_of(al, Kind::Album, "")).collect()).unwrap_or_default(),
-            Err(e) => p.note = e,
+        // this endpoint now allows at most 10 per page: follow `next` a few pages
+        let mut url = format!("/artists/{id}/albums?include_groups=album,single,compilation&limit=10");
+        for _ in 0..6 {
+            match self.get(&url) {
+                Ok(a) => {
+                    p.cards.extend(a["items"].as_array().map(|x| x.iter().filter_map(|al| card_of(al, Kind::Album, "")).collect::<Vec<_>>()).unwrap_or_default());
+                    match a["next"].as_str() {
+                        Some(n) => url = n.to_string(),
+                        None => break,
+                    }
+                }
+                Err(e) => {
+                    if p.cards.is_empty() {
+                        p.note = e;
+                    }
+                    break;
+                }
+            }
         }
         Ok(p)
     }
@@ -693,7 +726,7 @@ impl Api {
         }
         self.store.lock().unwrap().search_loading = true;
         self.spawn(move |api| {
-            let r = api.get(&format!("/search?q={}&type=track,artist,album,playlist&limit=10", enc(&q)));
+            let r = api.get(&format!("/search?q={}&type=track,artist,album,playlist&limit=10&market=from_token", enc(&q)));
             let mut s = api.store.lock().unwrap();
             s.search_loading = false;
             match r {
