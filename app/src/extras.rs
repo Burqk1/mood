@@ -201,7 +201,8 @@ impl App {
         } else {
             self.mini_restore = Some(from);
         }
-        let to = if on { Vec2::new(360.0, 520.0) } else { self.mini_restore.unwrap_or(Vec2::new(1380.0, 860.0)) };
+        // (wider while a YouTube video is current: the player needs 356 px)
+        let to = if on { Vec2::new(self.mini_width(), 520.0) } else { self.mini_restore.unwrap_or(Vec2::new(1380.0, 860.0)) };
         // allow every intermediate size during the animation
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(300.0, 440.0)));
         if !on {
@@ -250,12 +251,22 @@ impl App {
     }
 
     pub(crate) fn mini_view(&mut self, ui: &mut egui::Ui, st: &soloist::State, art: Rect, card: Rect) {
-        if st.track.is_none() || !self.has_cover {
-            ui.painter().rect_filled(art, 18.0, Color32::from_white_alpha(14));
-            ui.painter().text(art.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(art.width() * 0.22), faint());
-        }
-        if icon_btn(ui, "mini-exit", Pos2::new(art.right() - 22.0, art.top() + 22.0), 16.0, I_EXPAND, 13.0, WHITE) {
-            self.set_mini(false);
+        let yt = self.yt_now().is_some();
+        if yt {
+            // the video sits where the cover was; nothing may be drawn over it
+            let screen = ui.max_rect();
+            self.mini_video(ui, screen, art);
+            if icon_btn(ui, "mini-exit", Pos2::new(screen.right() - 26.0, screen.top() + 22.0), 16.0, I_EXPAND, 13.0, WHITE) {
+                self.set_mini(false);
+            }
+        } else {
+            if st.track.is_none() || !self.has_cover {
+                ui.painter().rect_filled(art, 18.0, Color32::from_white_alpha(14));
+                ui.painter().text(art.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(art.width() * 0.22), faint());
+            }
+            if icon_btn(ui, "mini-exit", Pos2::new(art.right() - 22.0, art.top() + 22.0), 16.0, I_EXPAND, 13.0, WHITE) {
+                self.set_mini(false);
+            }
         }
         let x = card.left() + 20.0;
         let tw = card.width() - 40.0;
@@ -264,8 +275,9 @@ impl App {
         if let Some(t) = &st.track {
             let g = wrapped(ui, &t.name, f_semi(16.5), WHITE, title_w, 1);
             ui.painter().galley(Pos2::new(x, card.top() + 14.0), g, WHITE);
-            let g = wrapped(ui, &t.artists, f_reg(13.0), dim(), title_w, 1);
-            ui.painter().galley(Pos2::new(x, card.top() + 37.0), g, WHITE);
+            let bw = if yt { crate::yt_ui::yt_badge(ui, Pos2::new(x, card.top() + 45.0), 9.5) + 6.0 } else { 0.0 };
+            let g = wrapped(ui, &t.artists, f_reg(13.0), dim(), title_w - bw, 1);
+            ui.painter().galley(Pos2::new(x + bw, card.top() + 37.0), g, WHITE);
         }
         let track_r = Rect::from_min_size(Pos2::new(x + 34.0, card.top() + 72.0), Vec2::new(tw - 68.0, 4.0));
         let vol_track = Rect::from_min_size(Pos2::new(card.right() - 20.0 - vol_w, card.top() + 25.0), Vec2::new(vol_w, 4.0));
@@ -315,7 +327,11 @@ impl App {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, *g, f_icon(10.0), if resp.hovered() { WHITE } else { dim() });
             if resp.clicked() {
                 match *k {
-                    "min" => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                    "min" => {
+                        // no YouTube audio without its video on screen
+                        self.yt_window_hidden();
+                        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                    }
                     "max" => ctx.send_viewport_cmd(ViewportCommand::Maximized(!max)),
                     _ => ctx.send_viewport_cmd(ViewportCommand::Close),
                 }

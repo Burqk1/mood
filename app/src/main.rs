@@ -35,6 +35,7 @@ mod tray;
 mod views;
 mod webapi;
 mod youtube;
+mod yt_ui;
 mod ytplayer;
 
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Sense, Vec2};
@@ -226,6 +227,11 @@ pub struct App {
     show_added: bool,
     liked_chip: u8,
     feats: (Instant, std::collections::HashMap<String, dj::Feat>),
+    /// official YouTube IFrame player (WebView2 only while a video is loaded)
+    yt: ytplayer::YtPlayer,
+    ytd: yt_ui::YtDrive,
+    /// rect of the open popup menu (the YouTube player must not be under it)
+    pop_rect: Rect,
 }
 
 impl App {
@@ -241,6 +247,8 @@ impl App {
             Arc::new(a)
         };
         let router = router::Router::new(api_for_pods.clone(), engine.clone());
+        let dj = dj::Dj::start(engine.clone(), analyzer.clone());
+        router.attach(dj.clone(), cc.egui_ctx.clone());
         {
             let eng = engine.clone();
             let rt = router.clone();
@@ -279,7 +287,7 @@ impl App {
                     tray.set_playing(playing);
                     for e in tray.poll() {
                         match e {
-                            tray::TrayEvent::Toggle => eng.cmd(if playing { "pause" } else { "play" }),
+                            tray::TrayEvent::Toggle => rt.toggle(playing),
                             tray::TrayEvent::Next => rt.next(),
                             tray::TrayEvent::Prev => rt.prev(),
                             tray::TrayEvent::Show => {
@@ -354,7 +362,7 @@ impl App {
             lyrics_full: false,
             started_hidden: false,
             analyzer: analyzer.clone(),
-            dj: dj::Dj::start(engine.clone(), analyzer.clone()),
+            dj,
             analyzer_on: false,
             levels: audio::Levels::default(),
             out_devices: Vec::new(),
@@ -391,6 +399,9 @@ impl App {
             show_added: false,
             liked_chip: 0,
             feats: (Instant::now() - Duration::from_secs(3600), std::collections::HashMap::new()),
+            yt: ytplayer::YtPlayer::new(),
+            ytd: yt_ui::YtDrive::default(),
+            pop_rect: Rect::NOTHING,
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -485,8 +496,10 @@ impl App {
         }
     }
 
-    fn toggle_play(&self, st: &soloist::State) {
-        if st.playing() {
+    fn toggle_play(&mut self, st: &soloist::State) {
+        if self.yt_now().is_some() {
+            self.yt_toggle();
+        } else if st.playing() {
             self.engine.cmd("pause");
         } else if st.is_active {
             self.engine.cmd("play");
@@ -587,12 +600,13 @@ impl App {
 impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.yt.destroy();
         if let Some(s) = self.stats.as_mut() {
             s.flush();
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         unsafe {
             windows_sys::Win32::Graphics::Dwm::DwmFlush();
@@ -606,9 +620,15 @@ impl eframe::App for App {
             self.soloist_checked = Instant::now();
             self.soloist_ok = soloist::installed();
         }
-        let st = self.engine.state.lock().unwrap().clone();
+        let real = self.engine.state.lock().unwrap().clone();
         // follow Soloist (phone skips, shuffle, Next up); no-op unless it reported something
-        self.router.sync(&st);
+        self.router.sync(&real);
+        // YouTube engine: commands, events, hand-overs (idle without a video)
+        self.yt_frame(&ctx, frame, &real);
+        // what the UI shows: Soloist's state, or the YouTube track while it is current
+        let yt_now = self.yt_now();
+        let disp = yt_now.as_ref().map(|t| self.yt_display(&real, t));
+        let st: &soloist::State = disp.as_ref().unwrap_or(&real);
 
         // album art → ambient background + accent
         let want = st.track.as_ref().map(|t| t.cover_large.clone()).unwrap_or_default();
@@ -641,11 +661,13 @@ impl eframe::App for App {
 
         if ctx.input(|i| i.viewport().close_requested()) && self.settings.close_to_tray && !QUIT.load(std::sync::atomic::Ordering::Relaxed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.yt_window_hidden();
             tray::hide_window();
         }
         if !self.started_hidden && self.titlebar_done {
             self.started_hidden = true;
             if tray::started_with_tray_flag() {
+                self.yt_window_hidden();
                 tray::hide_window();
             }
         }
@@ -681,7 +703,7 @@ impl eframe::App for App {
         if palette_esc {
             self.palette = extras::Palette::default();
         }
-        self.collect_seen(&st);
+        self.collect_seen(&real);
 
         // Windows media overlay / media keys and Discord presence
         match &st.track {
@@ -696,9 +718,9 @@ impl eframe::App for App {
         }
         for c in self.smtc.poll() {
             match c {
-                smtc::MediaCmd::Play if !st.playing() => self.toggle_play(&st),
-                smtc::MediaCmd::Pause if st.playing() => self.engine.cmd("pause"),
-                smtc::MediaCmd::Toggle => self.toggle_play(&st),
+                smtc::MediaCmd::Play if !st.playing() => self.toggle_play(st),
+                smtc::MediaCmd::Pause if st.playing() => self.pause_current(),
+                smtc::MediaCmd::Toggle => self.toggle_play(st),
                 smtc::MediaCmd::Next => self.router.next(),
                 smtc::MediaCmd::Prev => self.router.prev(),
                 _ => {}
@@ -731,19 +753,20 @@ impl eframe::App for App {
                 ctx.request_repaint_after(Duration::from_millis(500));
             }
         }
-        self.tick_sleep(&st);
+        self.tick_sleep(st);
         if let Some(s) = self.stats.as_mut() {
-            s.tick(&st);
+            s.tick(&real);
         }
         if !self.mixes_started && self.api.store.lock().unwrap().logged_in {
             self.mixes_started = true;
             self.mixes.prefetch();
         }
-        self.mixes.tick_endless(&st, &self.router);
+        self.mixes.tick_endless(&real, &self.router);
         let viz = self.settings.visualizer && self.live && !self.mini;
         self.dj.set_options(self.settings.fade, self.settings.level, self.settings.analyze, viz);
         dj::set_crossfade(self.settings.xfade);
-        self.analyzer_on = viz && st.playing();
+        // (Soloist only: YouTube's audio is not analysed)
+        self.analyzer_on = viz && real.playing() && yt_now.is_none();
         self.levels = if self.analyzer_on { self.analyzer.levels() } else { audio::Levels::default() };
         if self.settings.bitperfect && self.live && self.vol_drag.is_none() && self.sys_vol_at.elapsed() > Duration::from_secs(1) {
             self.sys_vol_at = Instant::now();
@@ -751,8 +774,8 @@ impl eframe::App for App {
                 self.sys_vol = v;
             }
         }
-        match &st.track {
-            Some(t) => self.lastfm.update(&t.uri, &t.name, &t.artists, &t.album, t.duration_ms, st.playing(), st.position_ms()),
+        match &real.track {
+            Some(t) => self.lastfm.update(&t.uri, &t.name, &t.artists, &t.album, t.duration_ms, real.playing(), real.position_ms()),
             None => self.lastfm.update("", "", "", "", 0.0, false, 0.0),
         }
         let modal = self.pop.is_some() || self.dialog.is_some();
@@ -764,7 +787,7 @@ impl eframe::App for App {
         }
         if !ctx.egui_wants_keyboard_input() && !palette_esc && !self.palette.open && !modal {
             if ctx.input(|i| i.key_pressed(Key::Space)) {
-                self.toggle_play(&st);
+                self.toggle_play(st);
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::ArrowRight)) {
                 self.router.next();
@@ -792,7 +815,7 @@ impl eframe::App for App {
         let np = self.view == View::Now;
 
         // ---- layout + glass shapes
-        let mini_rects = self.mini.then(|| App::mini_layout(rect));
+        let mini_rects = self.mini.then(|| if yt_now.is_some() { App::mini_layout_yt(rect) } else { App::mini_layout(rect) });
         let (boxes, rads, art, queue, bar, side, main) = if let Some((art, card)) = mini_rects {
             (vec![[card.center().x, card.center().y, card.width() / 2.0, card.height() / 2.0]], vec![18.0], art, None, card, Rect::NOTHING, Rect::NOTHING)
         } else if np {
@@ -863,10 +886,12 @@ impl eframe::App for App {
         };
         let pal_items = if self.palette.open && !self.mini { self.palette_items() } else { Vec::new() };
         let pal_rect = self.palette_rect(rect, pal_items.len());
+        // the large video replaces the cover: no cover under it
+        let glass_art = if np && yt_now.is_some() && self.settings.yt_video_large { Rect::from_min_size(Pos2::ZERO, Vec2::ZERO) } else { art };
         let frame = glass::Frame {
             boxes,
             rads,
-            art: [art.left(), art.top(), art.width(), art.height()],
+            art: [glass_art.left(), glass_art.top(), glass_art.width(), glass_art.height()],
             art_r: 18.0,
             accent: self.accent,
             base: [0.07, 0.07, 0.075],
@@ -933,7 +958,11 @@ impl eframe::App for App {
                 let size = Vec2::new(g.size().x + 64.0, (g.size().y + 22.0).max(44.0));
                 let base_y = if self.mini { rect.bottom() - 40.0 } else { bar.top() - 36.0 };
                 let c = Pos2::new(rect.center().x, base_y + (1.0 - vis) * 24.0);
-                let r = Rect::from_center_size(c, size);
+                let mut r = Rect::from_center_size(c, size);
+                if self.yt.occludes(r) {
+                    // never over the YouTube player: show it at the top instead
+                    r = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 64.0 - (1.0 - vis) * 24.0), size);
+                }
                 let rad = (size.y / 2.0).min(22.0);
                 egui::Area::new(egui::Id::new("toast-layer")).order(egui::Order::Tooltip).fixed_pos(rect.min).interactable(false).show(&ctx, |ui| {
                     ui.set_min_size(rect.size());
@@ -956,7 +985,13 @@ impl eframe::App for App {
             }
         }
 
+        if !self.mini {
+            self.draw_yt_offer(ui, rect, bar);
+        }
         self.run_acts();
+        self.yt_search_poll(&ctx);
+        // after everything is drawn: place the player (or pause + hide it)
+        self.yt_place(&ctx);
         if let Some(due) = self.search_due {
             if Instant::now() >= due {
                 self.search_due = None;

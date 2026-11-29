@@ -220,7 +220,10 @@ impl App {
     }
 
     pub(crate) fn draw_pop(&mut self, ui: &mut egui::Ui, st: &soloist::State) {
-        let Some(p) = self.pop.clone() else { return };
+        let Some(p) = self.pop.clone() else {
+            self.pop_rect = Rect::NOTHING;
+            return;
+        };
         let items = self.pop_items(&p, st);
         let screen = ui.max_rect();
         let ctx = ui.ctx().clone();
@@ -245,6 +248,7 @@ impl App {
         }
         .clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0));
         let panel = Rect::from_min_size(Pos2::new(x, top.max(screen.top() + 8.0)), Vec2::new(w, ph));
+        self.pop_rect = panel;
         let accent = self.accent;
         let mut chosen: Option<PA> = None;
         let mut close = false;
@@ -537,7 +541,7 @@ impl App {
         if fire {
             self.sleep = None;
             if st.playing() {
-                self.engine.cmd("pause");
+                self.pause_current();
             }
             self.api.toast("Uyku zamanlayıcısı: müzik durduruldu".into());
         }
