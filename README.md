@@ -25,13 +25,11 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 | | **Mood** (çalarken) | Spotify masaüstü (boşta) |
 |---|---|---|
 | Açılış | **0,13 sn** | 0,88 sn |
-| Bellek: pencere öndeyken | **~130 MB** | ~1.060 MB |
-| Bellek: arka planda / tepside | **~17 MB** | ~1.060 MB |
-| İşlemci: pencere öndeyken | %4 tek çekirdek | %7,7 tek çekirdek |
-| İşlemci: arka planda | **%0,5** tek çekirdek | |
+| Bellek (Görev Yöneticisi) | **~17 MB** | ~1.060 MB |
+| İşlemci (Görev Yöneticisi, toplam) | **%0,1–0,6** | ~%1 |
 | Kurulum boyutu | **9 MB** (+31 MB Soloist) | 444 MB |
 
-<sub>Aynı bilgisayarda ölçüldü; Mood müzik çalarken, Spotify boşta beklerken. Bellekteki payın çoğu ekran kartı sürücüsünün (Mood'un kendi kodu ~8 MB). Pencere arka plana geçince Mood kullanılmayan belleği Windows'a geri verir.</sub>
+<sub>Aynı bilgisayarda (8 çekirdek) ölçüldü; Mood müzik çalarken, Spotify boşta beklerken. Açılışta ve Mood'u aktif kullanırken bellek geçici olarak yükselir (en fazla ~130 MB). Bunun çoğu ekran kartı sürücüsünün tek seferlik yüküdür; Mood'un kendi kodu ~8 MB. Mood odakta olmadığında kullanılmayan belleği birkaç saniye içinde Windows'a geri verir.</sub>
 
 ## Ekran görüntüleri
 
