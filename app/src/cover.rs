@@ -104,12 +104,35 @@ fn colours_of(img: &image::RgbaImage) -> ([f32; 3], Vec<[f32; 3]>) {
     (accent, sw)
 }
 
+/// YouTube video thumbnail (i.ytimg.com)?
+pub fn is_yt_thumb(url: &str) -> bool {
+    url.contains(".ytimg.com/")
+}
+
+/// A video thumbnail as square artwork: drop the letterbox bars of 4:3
+/// thumbnails ("hqdefault"), then take the centre square of the 16:9 picture.
+pub fn square_of_video(img: image::RgbaImage) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let (mut y0, mut ch) = (0, h);
+    if w * 3 == h * 4 {
+        y0 = h / 8;
+        ch = h - 2 * y0;
+    }
+    let side = w.min(ch);
+    let x0 = (w - side) / 2;
+    let y0 = y0 + (ch - side) / 2;
+    image::imageops::crop_imm(&img, x0, y0, side, side).to_image()
+}
+
 /// Download + decode in the background; the result lands in `slot`.
 pub fn load(url: String, slot: Slot, ctx: egui::Context) {
     std::thread::spawn(move || {
         let Ok(bytes) = fetch(&url) else { return };
         let Ok(img) = image::load_from_memory(&bytes) else { return };
         let mut rgba = img.to_rgba8();
+        if is_yt_thumb(&url) {
+            rgba = square_of_video(rgba);
+        }
         if rgba.width() > 640 {
             rgba = image::imageops::resize(&rgba, 640, 640, image::imageops::FilterType::Triangle);
         }
@@ -129,6 +152,16 @@ mod tests {
             let c = f(x, y);
             image::Rgba([c[0], c[1], c[2], 255])
         })
+    }
+
+    #[test]
+    fn video_thumbnails_become_square() {
+        let hq = image::RgbaImage::new(480, 360);
+        assert_eq!(square_of_video(hq).dimensions(), (270, 270));
+        let mq = image::RgbaImage::new(320, 180);
+        assert_eq!(square_of_video(mq).dimensions(), (180, 180));
+        assert!(is_yt_thumb("https://i.ytimg.com/vi/abc/hqdefault.jpg"));
+        assert!(!is_yt_thumb("https://i.scdn.co/image/ab67"));
     }
 
     #[test]
