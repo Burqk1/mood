@@ -426,8 +426,9 @@ impl App {
             ui.painter().text(b.center(), Align2::CENTER_CENTER, "E", f_bold(9.5), Color32::from_rgb(18, 16, 22));
             ax += 20.0;
         }
-        let g = wrapped(ui, &t.artist_names(), f_reg(13.0), c_sub, tw - 12.0 - (ax - x0), 1);
-        ui.painter().galley(Pos2::new(ax, r.top() + 30.0), g, WHITE);
+        if let Some(id) = artist_links(ui, Pos2::new(ax, r.top() + 30.0), &t.artists, f_reg(13.0), c_sub, tw - 12.0 - (ax - x0), &format!("row{i}-{}", t.uri)) {
+            self.acts.push(Act::Go(View::Open(Kind::Artist, id)));
+        }
         let album_txt = if gone { "Bu bölgede kullanılamıyor".to_string() } else { t.album.clone() };
         let album_w = if self.show_added { (usable - tw) * 0.58 } else { usable - tw };
         let g = wrapped(ui, &album_txt, f_reg(13.5), c_sub, album_w - 12.0, 1);

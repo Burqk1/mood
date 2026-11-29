@@ -106,6 +106,34 @@ fn trim_working_set() {
     }
 }
 
+/// Artist names drawn as separate links ("A, B"): hover underlines, click opens
+/// the artist. Names without an id are plain text. Returns the clicked id.
+pub fn artist_links(ui: &egui::Ui, pos: Pos2, artists: &[(String, String)], font: FontId, col: Color32, max_w: f32, salt: &str) -> Option<String> {
+    let mut x = pos.x;
+    let right = pos.x + max_w;
+    let mut clicked = None;
+    for (i, (name, id)) in artists.iter().enumerate() {
+        if x >= right - 8.0 {
+            break;
+        }
+        let text = if i + 1 < artists.len() { format!("{name},") } else { name.clone() };
+        let g = wrapped(ui, &text, font.clone(), col, (right - x).max(20.0), 1);
+        let rr = Rect::from_min_size(Pos2::new(x, pos.y), g.size());
+        let link = !id.is_empty();
+        let hovered = link && ui.rect_contains_pointer(rr);
+        ui.painter().galley_with_override_text_color(rr.min, g, if hovered { WHITE } else { col });
+        if hovered {
+            let name_w = rr.width() - if i + 1 < artists.len() { 4.0 } else { 0.0 };
+            ui.painter().line_segment([Pos2::new(rr.left(), rr.bottom() - 1.0), Pos2::new(rr.left() + name_w, rr.bottom() - 1.0)], egui::Stroke::new(1.0, WHITE));
+        }
+        if link && ui.interact(rr, ui.make_persistent_id(("artist-link", salt, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            clicked = Some(id.clone());
+        }
+        x = rr.right() + 5.0;
+    }
+    clicked
+}
+
 /// Paint a Liquid Glass pane for `r` on the layer of `ui` (call before the
 /// layer's content).
 pub fn glass_under(ui: &egui::Ui, r: Rect, rad: f32) {
@@ -1042,8 +1070,17 @@ impl App {
             let g = wrapped(ui, &t.name, f_semi(15.0), WHITE, tw, 1);
             let title_w = g.size().x;
             ui.painter().galley(Pos2::new(art.right() + 14.0, art.top() + 4.0), g, WHITE);
-            let g = wrapped(ui, &t.artists, f_reg(13.0), dim(), tw, 1);
-            ui.painter().galley(Pos2::new(art.right() + 14.0, art.top() + 25.0), g, WHITE);
+            match st.current_row.as_ref().filter(|r| r.artists.iter().any(|a| !a.1.is_empty())) {
+                Some(row) => {
+                    if let Some(id) = artist_links(ui, Pos2::new(art.right() + 14.0, art.top() + 25.0), &row.artists, f_reg(13.0), dim(), tw, "bar") {
+                        self.acts.push(Act::Go(View::Open(Kind::Artist, id)));
+                    }
+                }
+                None => {
+                    let g = wrapped(ui, &t.artists, f_reg(13.0), dim(), tw, 1);
+                    ui.painter().galley(Pos2::new(art.right() + 14.0, art.top() + 25.0), g, WHITE);
+                }
+            }
             let hit = Rect::from_min_max(art.min, Pos2::new(art.right() + 14.0 + tw, art.bottom()));
             if ui.interact(hit, ui.make_persistent_id("bar-now"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.acts.push(Act::Go(View::Now));
@@ -1299,7 +1336,16 @@ impl App {
             y += h + 8.0;
             let g = wrapped(ui, &t.artists, f_reg(21.0), Color32::from_white_alpha(215), tw, 1);
             let h = g.size().y;
-            ui.painter().galley(Pos2::new(tx, y), g, WHITE);
+            match st.current_row.as_ref().filter(|r| r.artists.iter().any(|a| !a.1.is_empty())) {
+                Some(row) => {
+                    if let Some(id) = artist_links(ui, Pos2::new(tx, y), &row.artists, f_reg(21.0), Color32::from_white_alpha(215), tw, "np") {
+                        self.acts.push(Act::Go(View::Open(Kind::Artist, id)));
+                    }
+                }
+                None => {
+                    ui.painter().galley(Pos2::new(tx, y), g, WHITE);
+                }
+            }
             y += h + 4.0;
             let g = wrapped(ui, &t.album, f_reg(16.0), Color32::from_white_alpha(150), tw, 1);
             ui.painter().galley(Pos2::new(tx, y), g, WHITE);
