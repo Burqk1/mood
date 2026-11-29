@@ -391,6 +391,7 @@ impl App {
             View::Settings => self.settings_page(&mut ui, st),
             View::Profile => self.profile(&mut ui, &current),
             View::Recent => self.recent_page(&mut ui, &current),
+            View::Mood(id) => self.mood_page(&mut ui, &id, &current, st),
             View::Now | View::Setup => {}
         }
     }
@@ -462,7 +463,8 @@ impl App {
         }
         let playing = !current.is_empty() && t.uri == current;
         let accent = rgb(self.accent);
-        let liked = rc.liked.contains(&t.uri);
+        let yt = is_yt_row(t);
+        let liked = rc.liked.contains(&t.uri) || (yt && crate::local_lists::is_liked_uri(&t.uri));
         let gone = crate::webapi::is_unplayable(&t.uri);
         let heart_r = Rect::from_center_size(Pos2::new(r.right() - 82.0, r.center().y), Vec2::splat(30.0));
         let heart = ui.interact(heart_r, ui.make_persistent_id(("row-heart", &t.uri, i)), Sense::click());
@@ -500,6 +502,9 @@ impl App {
             ui.painter().text(b.center(), Align2::CENTER_CENTER, "E", f_bold(9.5), Color32::from_rgb(18, 16, 22));
             ax += 20.0;
         }
+        if yt {
+            ax += crate::yt_ui::yt_badge(ui, Pos2::new(ax, r.top() + 38.0), 9.0) + 6.0;
+        }
         if let Some(id) = artist_links(ui, Pos2::new(ax, r.top() + 30.0), &t.artists, f_reg(13.0), c_sub, tw - 12.0 - (ax - x0), &format!("row{i}-{}", t.uri)) {
             self.acts.push(Act::Go(View::Open(Kind::Artist, id)));
         }
@@ -508,7 +513,7 @@ impl App {
         let g = wrapped(ui, &album_txt, f_reg(13.5), c_sub, album_w - 12.0, 1);
         ui.painter().galley(Pos2::new(x0 + tw, r.center().y - 9.0), g, WHITE);
         if self.show_added {
-            if let Some(ts) = crate::webapi::added_at(&t.uri) {
+            if let Some(ts) = crate::mood_ui::row_added(&self.view, &t.uri) {
                 ui.painter().text(Pos2::new(x0 + tw + album_w, r.center().y), Align2::LEFT_CENTER, rel_time(ts), f_reg(13.0), c_sub);
             }
         }
@@ -542,7 +547,7 @@ impl App {
         resp.context_menu(|ui| {
             menu_style(ui);
             if mi(ui, I_LIST, "Sıraya ekle") {
-                acts.push(Act::Queue(uri.clone()));
+                acts.push(if yt { Act::Mood(crate::mood_ui::MoodAct::Enqueue(crate::local_lists::track_of_row(t))) } else { Act::Queue(uri.clone()) });
                 ui.close();
             }
             if mi(ui, if liked { I_HEART } else { crate::menus::I_HEART_OUT }, if liked { "Beğenilenlerden çıkar" } else { "Beğenilenlere ekle" }) {
@@ -551,24 +556,31 @@ impl App {
             }
             ui.menu_button(mi_text(crate::menus::I_ADD, "Çalma listesine ekle"), |ui| {
                 menu_style(ui);
-                if mi(ui, crate::menus::I_ADD, "Yeni çalma listesi…") {
-                    acts.push(Act::Dialog(menus::Dialog::Create(String::new(), false)));
-                    ui.close();
-                }
-                ui.add_space(3.0);
-            ui.separator();
-            ui.add_space(3.0);
-                let mut any = false;
-                for pl in rc.playlists.iter().filter(|c| c.owned) {
-                    any = true;
-                    if mi(ui, I_MUSIC, &pl.name) {
-                        acts.push(Act::AddTo(pl.id.clone(), pl.name.clone(), uri.clone()));
+                // YouTube songs can only go to Mood lists
+                if !yt {
+                    if mi(ui, crate::menus::I_ADD, "Yeni çalma listesi…") {
+                        acts.push(Act::Dialog(menus::Dialog::Create(String::new(), false)));
                         ui.close();
                     }
+                    ui.add_space(3.0);
+                    ui.separator();
+                    ui.add_space(3.0);
+                    let mut any = false;
+                    for pl in rc.playlists.iter().filter(|c| c.owned) {
+                        any = true;
+                        if mi(ui, I_MUSIC, &pl.name) {
+                            acts.push(Act::AddTo(pl.id.clone(), pl.name.clone(), uri.clone()));
+                            ui.close();
+                        }
+                    }
+                    if !any {
+                        ui.label(egui::RichText::new("Kendi listen yok").color(faint()));
+                    }
+                    ui.add_space(3.0);
+                    ui.separator();
+                    ui.add_space(3.0);
                 }
-                if !any {
-                    ui.label(egui::RichText::new("Kendi listen yok").color(faint()));
-                }
+                crate::mood_ui::list_menu(ui, &[crate::local_lists::track_of_row(t)], &mut acts);
             });
             if let Some(pid) = rc.from_pl.filter(|p| *p != "__liked") {
                 if mi(ui, crate::menus::I_DELETE, "Bu listeden çıkar") {
@@ -580,7 +592,7 @@ impl App {
             ui.separator();
             ui.add_space(3.0);
             for (name, id) in &artists {
-                if !id.is_empty() && mi(ui, crate::menus::I_PEOPLE, &format!("Sanatçıya git: {name}")) {
+                if !yt && !id.is_empty() && mi(ui, crate::menus::I_PEOPLE, &format!("Sanatçıya git: {name}")) {
                     acts.push(Act::Go(View::Open(Kind::Artist, id.clone())));
                     ui.close();
                 }
@@ -629,7 +641,7 @@ impl App {
     }
 
     /// Virtualised table (thousands of rows stay smooth), with filter + sort.
-    fn track_table(&mut self, ui: &mut egui::Ui, salt: &str, rows: &[TrackRow], ctx_uri: Option<&str>, current: &str, rc: &RowCtx) {
+    pub(crate) fn track_table(&mut self, ui: &mut egui::Ui, salt: &str, rows: &[TrackRow], ctx_uri: Option<&str>, current: &str, rc: &RowCtx) {
         if rows.len() > 8 {
             let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
             let field = Rect::from_min_size(Pos2::new(bar.right() - 260.0, bar.top() + 2.0), Vec2::new(260.0, 34.0));
@@ -652,7 +664,7 @@ impl App {
                 1 => v.sort_by_key(|t| t.name.to_lowercase()),
                 3 => v.sort_by_key(|t| t.album.to_lowercase()),
                 4 => v.sort_by_key(|t| std::cmp::Reverse(t.duration_ms)),
-                5 => v.sort_by_key(|t| crate::webapi::added_at(&t.uri).unwrap_or(0)),
+                5 => v.sort_by_key(|t| crate::mood_ui::row_added(&self.view, &t.uri).unwrap_or(0)),
                 _ => {}
             }
             v
@@ -692,6 +704,15 @@ impl App {
         if crate::webapi::is_unplayable(&rows[i].uri) {
             // greyed out on Spotify: offer a YouTube version (plays only on "Çal")
             self.acts.push(Act::YtFallback(rows[i].clone()));
+            return;
+        }
+        // Mood lists and lists with YouTube rows play through Mood's own queue
+        let mood = ctx_uri.and_then(crate::mood_ui::mood_id);
+        if mood.is_some() || rows.iter().any(is_yt_row) {
+            if let Some(id) = mood {
+                crate::mood_ui::set_playing(id);
+            }
+            self.play_mixed(rows, i, false);
             return;
         }
         // starting a specific song plays the list in order from there
@@ -767,7 +788,7 @@ impl App {
 
     /// Big page header: artwork, type, title, subtitle, play + shuffle.
     /// Returns (play clicked, shuffle clicked, play button centre).
-    fn header(&mut self, ui: &mut egui::Ui, image: Option<&str>, round: bool, kind: &str, title: &str, sub: &str, is_ctx_playing: bool) -> (bool, bool, Pos2) {
+    pub(crate) fn header(&mut self, ui: &mut egui::Ui, image: Option<&str>, round: bool, kind: &str, title: &str, sub: &str, is_ctx_playing: bool) -> (bool, bool, Pos2) {
         // scrolled down → compact sticky bar so more rows fit (animated like Spotify)
         let mut t = 0.0f32;
         if let Some(salt) = self.hdr_salt.take() {
@@ -1018,10 +1039,14 @@ impl App {
         let api = self.api.clone();
         let store = api.store.lock().unwrap();
         let ctx = format!("spotify:user:{}:collection", store.user_id);
-        let total_ms: u64 = store.liked.iter().map(|t| t.duration_ms).sum();
+        // Mood's YouTube likes mixed in by date (None: there are none)
+        let merged = crate::local_lists::merge_likes(&store.liked);
+        let all: &[TrackRow] = merged.as_deref().unwrap_or(&store.liked);
+        let yt_n = all.len() - store.liked.len();
+        let total_ms: u64 = all.iter().map(|t| t.duration_ms).sum();
         let mins = total_ms / 60_000;
         let dur = if mins >= 60 { format!("{} sa. {} dk.", mins / 60, mins % 60) } else { format!("{mins} dk.") };
-        let sub = format!("{} · {} şarkı, {}{}", store.user_name, store.liked_total, dur, if store.liked_loading { " · yükleniyor…" } else { "" });
+        let sub = format!("{} · {} şarkı, {}{}", store.user_name, store.liked_total + yt_n, dur, if store.liked_loading { " · yükleniyor…" } else { "" });
         let ctx_playing = st.playing() && st.context.eq_ignore_ascii_case("Liked Songs");
         self.hdr_salt = Some(if self.liked_chip == 0 { "liked".to_string() } else { format!("liked-{}", self.liked_chip) });
         let (play, shuffle, _) = self.header(ui, None, false, "ÇALMA LİSTESİ", "Beğenilen Şarkılar", &sub, ctx_playing);
@@ -1030,7 +1055,10 @@ impl App {
                 self.engine.cmd("pause");
             } else {
                 self.router.set_shuffle(false);
-                if self.liked_order.is_empty() {
+                if yt_n > 0 {
+                    let o = order_liked(all, &self.liked_order);
+                    self.play_mixed(&o, 0, false);
+                } else if self.liked_order.is_empty() {
                     self.acts.push(Act::PlayCtx(ctx.clone(), None));
                 } else {
                     let o = order_liked(&store.liked, &self.liked_order);
@@ -1038,7 +1066,9 @@ impl App {
                 }
             }
         }
-        if shuffle {
+        if shuffle && yt_n > 0 {
+            self.play_mixed(all, 0, true);
+        } else if shuffle {
             self.router.set_shuffle(true);
             self.acts.push(Act::PlayCtx(ctx.clone(), None));
         }
@@ -1101,7 +1131,7 @@ impl App {
                 .collect()
         };
         // custom order (local: Spotify does not allow reordering Liked Songs)
-        let ordered = crate::views::order_liked(&store.liked, &self.liked_order);
+        let ordered = crate::views::order_liked(all, &self.liked_order);
         let custom = !self.liked_order.is_empty();
         let rc = RowCtx { liked: &store.liked_set, playlists: &store.playlists, from_pl: (chip == 0).then_some("__liked"), reorder: false };
         self.show_added = true;

@@ -51,12 +51,15 @@ pub struct Summary {
     pub image: String,
     pub image_large: String,
     pub youtube: usize,
+    /// sidebar subtitle, e.g. "Mood listesi · 12 şarkı"
+    pub sub: String,
 }
 
 /// A list as the page draws it: rows (YouTube rows use the watch link as uri).
 pub struct Page {
     pub summary: Summary,
     pub rows: Vec<TrackRow>,
+    #[allow(dead_code)]
     pub tracks: Vec<Track>,
     /// added time per row, unix ms
     pub added: Vec<i64>,
@@ -282,6 +285,7 @@ impl Lists {
                     image: first.map(|e| e.track.image.clone()).unwrap_or_default(),
                     image_large: first.map(|e| if e.track.image_large.is_empty() { e.track.image.clone() } else { e.track.image_large.clone() }).unwrap_or_default(),
                     youtube: l.tracks.iter().filter(|e| e.track.id.kind == SourceKind::YouTube).count(),
+                    sub: format!("Mood listesi · {} şarkı", l.tracks.len()),
                 };
                 Arc::new(Page {
                     summary,
@@ -309,6 +313,7 @@ impl Lists {
         id
     }
 
+    #[allow(dead_code)]
     pub fn rename(&mut self, id: &str, name: &str) -> bool {
         self.set_details(id, name, None)
     }

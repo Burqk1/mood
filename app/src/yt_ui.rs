@@ -578,7 +578,8 @@ impl App {
 
         let mut y = text_top;
         if text_bottom - y >= 44.0 {
-            yt_badge(ui, Pos2::new(tx, y + 10.0), 11.0);
+            let bw = yt_badge(ui, Pos2::new(tx, y + 10.0), 11.0);
+            self.yt_heart(ui, "np-heart-yt", Pos2::new(tx + bw + 22.0, y + 10.0), 15.0, WHITE);
             y += 30.0;
             let room = text_bottom - y;
             let (size, rows) = if large { (26.0, 1) } else if room > 180.0 { (46.0, 2) } else if room > 120.0 { (34.0, 2) } else { (28.0, 1) };
@@ -731,7 +732,9 @@ impl App {
                 continue;
             }
             let add_r = Rect::from_center_size(Pos2::new(r.right() - 70.0, r.center().y), Vec2::new(122.0, 32.0));
-            let hovered = resp.hovered() || ui.ctx().pointer_hover_pos().is_some_and(|p| add_r.contains(p));
+            // "Listeye ekle" sits left of "Sıraya ekle"
+            let list_r = add_r.translate(Vec2::new(-132.0, 0.0));
+            let hovered = resp.hovered() || ui.ctx().pointer_hover_pos().is_some_and(|p| add_r.contains(p) || list_r.contains(p));
             let playing = current == yt_link(&v.id);
             if hovered || playing {
                 ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if hovered { 20 } else { 12 }));
@@ -746,7 +749,7 @@ impl App {
                 ui.painter().text(th.center() + Vec2::new(1.0, 0.0), Align2::CENTER_CENTER, I_PLAY, f_icon(12.0), WHITE);
             }
             let x0 = th.right() + 14.0;
-            let tw = (add_r.left() - 70.0 - x0).max(80.0);
+            let tw = (list_r.left() - 70.0 - x0).max(80.0);
             let (c1, c2) = if v.embeddable { (if playing { accent } else { WHITE }, dim()) } else { (Color32::from_white_alpha(90), Color32::from_white_alpha(60)) };
             let g = wrapped(ui, &v.title, f_semi(15.0), c1, tw, 1);
             ui.painter().galley(Pos2::new(x0, r.top() + 13.0), g, WHITE);
@@ -754,11 +757,12 @@ impl App {
             let g = wrapped(ui, &sub, f_reg(13.0), c2, tw, 1);
             ui.painter().galley(Pos2::new(x0, r.top() + 35.0), g, WHITE);
             if v.duration_ms > 0 {
-                ui.painter().text(Pos2::new(add_r.left() - 16.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(v.duration_ms as f64), f_mono(12.5), faint());
+                ui.painter().text(Pos2::new(list_r.left() - 16.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(v.duration_ms as f64), f_mono(12.5), faint());
             }
             if !v.embeddable {
                 continue;
             }
+            self.yt_result_menus(ui, &resp, &v.id, list_r, v);
             if pill_btn(ui, &format!("yt-add-{i}"), add_r, menus::I_ADD, "Sıraya ekle", None) {
                 self.router.enqueue(v.to_track());
                 self.api.toast(format!("Sıraya eklendi: {}", v.title));
