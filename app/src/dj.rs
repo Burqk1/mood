@@ -960,7 +960,7 @@ fn dlog(msg: &str) {
 
 fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
     let mut xin: Option<f32> = None; // seconds into the fade-in of a new track
-    let mut quick: Option<Instant> = None; // a skip was decided while still loud: fade first
+    let mut quick: Option<(Instant, f32)> = None; // a skip was decided while still loud: fade first
     let mut last_dlog = Instant::now();
     let mut last_run: Option<bool> = None;
     let mut acc: Option<Acc> = None;
@@ -1362,11 +1362,12 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
                     skip_now = true;
                 }
                 if skip_now {
-                    if opts.smart && factor > 0.25 {
-                        // never cut audibly: take the level down quickly first
+                    if opts.smart && (factor > 0.25 || quick.is_some()) {
+                        // never cut audibly: take the level down first; the
+                        // quick fade itself sends the skip when it is done
                         if quick.is_none() {
                             dlog(&format!("skip requested at pos={:.0} factor={factor:.2} -> quick fade", s.pos));
-                            quick = Some(t0);
+                            quick = Some((t0, factor));
                         }
                     } else {
                         dlog(&format!("skip pos={:.0} factor={factor:.2}", s.pos));
@@ -1413,9 +1414,9 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
                 }
             }
         }
-        if let Some(q) = quick {
+        if let Some((q, from)) = quick {
             let k = (q.elapsed().as_secs_f32() / 1.2).min(1.0);
-            out = out.min(factor.max(0.05) * (1.0 - k).powi(2) + 0.02);
+            out = out.min(from * (1.0 - k).powi(2) + 0.02);
             if k >= 1.0 && !skip_sent {
                 dlog(&format!("skip after quick fade pos={:.0}", s.pos));
                 engine.cmd("skip_next");
