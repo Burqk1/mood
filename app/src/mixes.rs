@@ -17,6 +17,11 @@ const TTL_SECS: i64 = 6 * 3600;
 const MIX_LEN: usize = 50;
 const ENDLESS_ADD: usize = 15;
 
+/// Endless-play source for externally built mixes (genre mixes): given the
+/// current track and the URIs to avoid, returns the next batch. Runs on a
+/// background thread.
+pub type Extender = Arc<dyn Fn(&TrackRow, &HashSet<String>) -> Vec<TrackRow> + Send + Sync>;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum MixKind {
     Daily,
@@ -88,6 +93,8 @@ struct Inner {
     recent: VecDeque<String>,
     last_track: String,
     fired_for: String,
+    /// set while an external (genre) mix is playing
+    ext: Option<Extender>,
 }
 
 pub struct Mixes {
@@ -859,6 +866,28 @@ impl Mixes {
         }
     }
 
+    /// Plays an externally built mix (genre mix) through the same path as the
+    /// built-in mixes; `ext` keeps extending it in endless mode.
+    pub fn play_custom(&self, title: &str, rows: Vec<TrackRow>, ext: Option<Extender>) {
+        let uris: Vec<String> = rows.iter().map(|r| r.uri.clone()).collect();
+        if uris.is_empty() {
+            return;
+        }
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.started = uris.iter().cloned().collect();
+            g.fired_for.clear();
+            g.ext = ext;
+        }
+        self.api.toast(format!("{title} · {} şarkı", uris.len()));
+        self.api.play_uris(uris, 0);
+    }
+
+    /// Recently played track URIs (newest first, up to 50).
+    pub fn recent_uris(&self) -> HashSet<String> {
+        self.inner.lock().unwrap().recent.iter().cloned().collect()
+    }
+
     pub fn set_endless(&self, on: bool) {
         self.inner.lock().unwrap().endless = on;
     }
@@ -904,6 +933,7 @@ impl Mixes {
         exclude.insert(tr.uri.clone());
         let pool = g.pool.clone();
         let feats = g.feats.clone();
+        let ext = if ours { g.ext.clone() } else { None };
         drop(g);
         let current = st.current_row.clone().unwrap_or_else(|| TrackRow {
             uri: tr.uri.clone(),
@@ -915,7 +945,13 @@ impl Mixes {
         let inner = self.inner.clone();
         let engine = engine.clone();
         std::thread::spawn(move || {
-            let rows = endless_batch(&api, &current, &pool, &feats, &exclude);
+            let mut rows = match ext {
+                Some(f) => f(&current, &exclude),
+                None => Vec::new(),
+            };
+            if rows.is_empty() {
+                rows = endless_batch(&api, &current, &pool, &feats, &exclude);
+            }
             let n = rows.len();
             for r in &rows {
                 engine.cmd_with("add_to_queue", json!({"uri": r.uri}));
@@ -1046,6 +1082,7 @@ fn start_mix(api: &Arc<Api>, inner: &Arc<Mutex<Inner>>, kind: MixKind, rows: Vec
         let mut g = inner.lock().unwrap();
         g.started = uris.iter().cloned().collect();
         g.fired_for.clear();
+        g.ext = None;
     }
     api.toast(format!("{} · {} şarkı", kind.title(), uris.len()));
     api.play_uris(uris, 0);
