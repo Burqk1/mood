@@ -120,6 +120,10 @@ impl App {
         let body = Rect::from_min_max(Pos2::new(main.left(), main.top() + 52.0), main.max);
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
         let current = st.track.as_ref().map(|t| t.uri.clone()).unwrap_or_default();
+        if !self.soloist_ok || self.view == View::Setup {
+            self.setup_page(&mut ui, st);
+            return;
+        }
         let logged_in = self.api.store.lock().unwrap().logged_in;
         if !logged_in && !matches!(self.view, View::Now | View::Jam) {
             self.welcome(&mut ui, body);
@@ -132,7 +136,7 @@ impl App {
             View::Liked => self.liked(&mut ui, body, &current, st),
             View::Open(k, id) => self.open_page(&mut ui, body, k, &id, &current, st),
             View::Jam => self.jam_page(&mut ui, st),
-            View::Now => {}
+            View::Now | View::Setup => {}
         }
     }
 

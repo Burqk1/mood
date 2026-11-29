@@ -111,10 +111,10 @@ impl App {
         match p {
             Pop::Devices(_) => {
                 v.push(head("ÇALMA CİHAZI"));
-                v.push(Item { on: st.is_active, ..item(I_DEVICES, format!("Bu bilgisayar · {}", soloist::DEVICE_NAME), PA::TransferHere) });
+                v.push(Item { on: st.is_active, ..item(I_DEVICES, format!("Bu bilgisayar · {}", soloist::device_name()), PA::TransferHere) });
                 let devs = self.api.store.lock().unwrap().devices.clone();
                 for (id, name, kind, active) in devs {
-                    if name == soloist::DEVICE_NAME {
+                    if name == soloist::device_name() {
                         continue;
                     }
                     let kind = match kind.as_str() {
@@ -158,6 +158,7 @@ impl App {
                 };
                 v.push(Item { on: self.discord.connected(), ..item(I_PEOPLE, dc, PA::Discord) });
                 v.push(item(I_MINI, "Mini oynatıcı", PA::Mini));
+                v.push(item(I_EDIT, "Kurulum ve hesap ayarları", PA::Go(View::Setup)));
             }
             Pop::Playlist(_, id, name) => {
                 v.push(item(I_EDIT, "Yeniden adlandır", PA::Rename(id.clone(), name.clone())));
@@ -414,7 +415,7 @@ impl App {
             // steps
             let steps = [
                 ("1", "Telefonda Spotify'ı aç, çalan şarkıda ⋯ → “Jam başlat”."),
-                ("2", &format!("Cihaz seçicide “{}” seç: ses bu bilgisayardan çıkar.", soloist::DEVICE_NAME) as &str),
+                ("2", &format!("Cihaz seçicide “{}” seç: ses bu bilgisayardan çıkar.", soloist::device_name()) as &str),
                 ("3", "“Davet et” ile bağlantıyı ya da QR kodu arkadaşlarına gönder."),
                 ("4", "Ortak sıra aşağıda. Her yerde sağ tık → “Sıraya ekle” Jam sırasına ekler."),
             ];
@@ -431,7 +432,7 @@ impl App {
             let (r, _) = ui.allocate_exact_size(Vec2::new(w.min(760.0), 44.0), Sense::hover());
             let dot = if st.is_active { Color32::from_rgb(80, 220, 120) } else { Color32::from_rgb(255, 170, 60) };
             ui.painter().circle_filled(Pos2::new(r.left() + 8.0, r.center().y), 5.0, dot);
-            let msg = if st.is_active { format!("{} şu an çalma cihazı", soloist::DEVICE_NAME) } else { format!("{} henüz çalma cihazı değil", soloist::DEVICE_NAME) };
+            let msg = if st.is_active { format!("{} şu an çalma cihazı", soloist::device_name()) } else { format!("{} henüz çalma cihazı değil", soloist::device_name()) };
             ui.painter().text(Pos2::new(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, msg, f_semi(14.0), WHITE);
             let b1 = Rect::from_min_size(Pos2::new(r.right() - 170.0, r.top() + 2.0), Vec2::new(170.0, 40.0));
             let resp = ui.interact(b1, ui.make_persistent_id("jam-open"), Sense::click());

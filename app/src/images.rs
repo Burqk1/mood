@@ -11,7 +11,13 @@ pub struct Images {
     tex: HashMap<String, Option<(egui::TextureHandle, egui::Color32)>>,
     tx: Sender<(String, u32)>,
     rx: Receiver<(String, egui::ColorImage)>,
+    /// last frame each texture was drawn (LRU eviction keeps RAM flat)
+    used: HashMap<String, u64>,
+    frame: u64,
 }
+
+const MAX_TEX: usize = 320;
+const KEEP_TEX: usize = 240;
 
 impl Images {
     pub fn new(ctx: egui::Context) -> Images {
@@ -31,10 +37,20 @@ impl Images {
                 }
             });
         }
-        Images { tex: HashMap::new(), tx, rx }
+        Images { tex: HashMap::new(), tx, rx, used: HashMap::new(), frame: 0 }
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
+        self.frame += 1;
+        if self.tex.len() > MAX_TEX {
+            let mut loaded: Vec<(u64, String)> = self.tex.iter().filter(|(_, v)| v.is_some()).map(|(k, _)| (self.used.get(k).copied().unwrap_or(0), k.clone())).collect();
+            loaded.sort();
+            let drop_n = self.tex.len().saturating_sub(KEEP_TEX).min(loaded.len());
+            for (_, k) in loaded.into_iter().take(drop_n) {
+                self.tex.remove(&k);
+                self.used.remove(&k);
+            }
+        }
         while let Ok((key, img)) = self.rx.try_recv() {
             let tint = mean_tint(&img);
             let t = ctx.load_texture(key.clone(), img, egui::TextureOptions::LINEAR);
@@ -53,6 +69,7 @@ impl Images {
             return None;
         }
         let key = format!("{url}#{px}");
+        self.used.insert(key.clone(), self.frame);
         match self.tex.get(&key) {
             Some(Some(t)) => Some(t.0.id()),
             Some(None) => None,

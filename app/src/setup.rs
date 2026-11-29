@@ -1,0 +1,154 @@
+//! First-run / settings page: Soloist (downloaded by the user from Spotify's
+//! official page, never bundled), its API key, Connect pairing and the Web
+//! API login (with an optional own Client ID).
+
+use crate::*;
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Vec2};
+
+const DEV_DASHBOARD: &str = "https://developer.spotify.com/dashboard";
+
+fn button(ui: &mut egui::Ui, id: &str, rect: Rect, label: &str, primary: bool, enabled: bool) -> bool {
+    let resp = ui.interact(rect, ui.make_persistent_id(("setup-btn", id)), Sense::click());
+    let (bg, fg) = if !enabled {
+        (Color32::from_white_alpha(12), faint())
+    } else if primary {
+        (if resp.hovered() { WHITE } else { Color32::from_white_alpha(228) }, Color32::from_rgb(16, 14, 22))
+    } else {
+        (Color32::from_white_alpha(if resp.hovered() { 44 } else { 26 }), WHITE)
+    };
+    ui.painter().rect_filled(rect, rect.height() / 2.0, bg);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, f_semi(13.5), fg);
+    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+fn step_head(ui: &mut egui::Ui, n: &str, title: &str, done: bool, accent: Color32) {
+    ui.add_space(22.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(760.0), 34.0), Sense::hover());
+    let c = Pos2::new(r.left() + 14.0, r.center().y);
+    if done {
+        ui.painter().circle_filled(c, 13.0, Color32::from_rgb(70, 190, 110));
+        ui.painter().text(c, Align2::CENTER_CENTER, menus::I_CHECK, f_icon(12.0), WHITE);
+    } else {
+        ui.painter().circle_filled(c, 13.0, accent);
+        ui.painter().text(c, Align2::CENTER_CENTER, n, f_bold(13.0), Color32::from_rgb(16, 14, 22));
+    }
+    ui.painter().text(Pos2::new(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, title, f_serif(24.0), WHITE);
+}
+
+fn para(ui: &mut egui::Ui, text: &str) {
+    let w = ui.available_width().min(760.0) - 38.0;
+    let g = wrapped(ui, text, f_reg(14.0), dim(), w, 6);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w + 38.0, g.size().y + 8.0), Sense::hover());
+    ui.painter().galley(Pos2::new(r.left() + 38.0, r.top() + 4.0), g, WHITE);
+}
+
+impl App {
+    pub(crate) fn setup_page(&mut self, ui: &mut egui::Ui, st: &soloist::State) {
+        let accent = rgb(self.accent);
+        let logged_in = self.api.store.lock().unwrap().logged_in;
+        let dev = soloist::device_name().to_string();
+        egui::ScrollArea::vertical().id_salt("setup").auto_shrink([false, false]).show(ui, |ui| {
+            ui.label(egui::RichText::new("KURULUM").font(f_mono(11.5)).color(dim()));
+            ui.label(egui::RichText::new("Müzik'i hazırlayalım").font(f_serif(46.0)).color(WHITE));
+            ui.add_space(4.0);
+            para(ui, "Müzik, sesi Spotify'ın resmi Soloist bileşeniyle çalar ve Spotify Premium gerektirir. Aşağıdaki adımlar bir kez yapılır.");
+
+            // 1 — Soloist
+            step_head(ui, "1", "Ses motoru: Soloist", self.soloist_ok, accent);
+            if self.soloist_ok {
+                para(ui, &format!("Kurulu: {}", soloist::soloist_path().display()));
+            } else {
+                para(ui, "Soloist'in lisansı onu başka bir programın içinde dağıtmaya izin vermiyor, bu yüzden Spotify'ın sayfasından bir kez indirmen gerekiyor. Sayfada Windows x86_64 zip dosyasını indir, sonra “İndirilenlerden kur”a bas.");
+            }
+            let (r, _) = ui.allocate_exact_size(Vec2::new(760.0f32.min(ui.available_width()), 44.0), Sense::hover());
+            let b1 = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top() + 4.0), Vec2::new(200.0, 38.0));
+            let b2 = Rect::from_min_size(Pos2::new(b1.right() + 10.0, r.top() + 4.0), Vec2::new(200.0, 38.0));
+            if button(ui, "dl", b1, "İndirme sayfasını aç", !self.soloist_ok, true) {
+                webapi::open_browser(extras::SOLOIST_DOWNLOADS);
+            }
+            if button(ui, "inst", b2, if self.soloist_ok { "Güncellemeyi kur" } else { "İndirilenlerden kur" }, false, true) {
+                self.setup_msg = match soloist::find_zip() {
+                    None => "İndirilenler klasöründe soloist…windows…zip bulunamadı.".into(),
+                    Some(z) => {
+                        soloist::restart();
+                        match soloist::install_zip(&z) {
+                            Ok(()) => {
+                                self.soloist_ok = true;
+                                format!("Soloist kuruldu ({}).", z.file_name().unwrap_or_default().to_string_lossy())
+                            }
+                            Err(e) => e,
+                        }
+                    }
+                };
+            }
+
+            // 2 — API key
+            let connected = st.connected;
+            step_head(ui, "2", "Soloist API anahtarı", self.soloist_ok && connected, accent);
+            para(ui, "Soloist çalışmak için kişisel bir API anahtarı ister (spak_ ile başlar). Spotify Developer sitesine Spotify hesabınla gir, Soloist bölümünden bir anahtar oluştur ve buraya yapıştır.");
+            let (r, _) = ui.allocate_exact_size(Vec2::new(760.0f32.min(ui.available_width()), 46.0), Sense::hover());
+            let field = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top() + 4.0), Vec2::new((r.width() - 38.0 - 330.0).max(200.0), 38.0));
+            ui.painter().rect_filled(field, 19.0, Color32::from_white_alpha(24));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(16.0, 10.0))));
+            child.add(egui::TextEdit::singleline(&mut self.setup_key).hint_text("spak_…").password(true).font(f_mono(13.5)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+            let b1 = Rect::from_min_size(Pos2::new(field.right() + 10.0, field.top()), Vec2::new(110.0, 38.0));
+            let b2 = Rect::from_min_size(Pos2::new(b1.right() + 10.0, field.top()), Vec2::new(200.0, 38.0));
+            let key_ok = self.setup_key.trim().starts_with("spak_");
+            if button(ui, "key", b1, "Kaydet", true, self.soloist_ok && key_ok) {
+                self.setup_msg = match soloist::set_api_key(&self.setup_key) {
+                    Ok(()) => {
+                        self.setup_key.clear();
+                        soloist::restart();
+                        "Anahtar kaydedildi, Soloist yeniden başlatılıyor.".into()
+                    }
+                    Err(e) => e,
+                };
+            }
+            if button(ui, "dev", b2, "Spotify Developer'ı aç", false, true) {
+                webapi::open_browser(DEV_DASHBOARD);
+            }
+
+            // 3 — pair
+            step_head(ui, "3", "Bu bilgisayarı seç", st.is_active, accent);
+            para(ui, &format!("Telefonundaki Spotify'da cihaz simgesine dokun ve “{dev}” seç (aynı Wi‑Fi ağında olmalısınız). Bir kez seçmen yeterli; sonra her şeyi buradan yönetirsin."));
+
+            // 4 — library
+            step_head(ui, "4", "Spotify kütüphanesi", logged_in, accent);
+            para(ui, "Beğenilenler, çalma listeleri ve arama için Spotify hesabınla bağlan. Uygulama Spotify'ın geliştirici modunda: uygulamanın sahibi seni izinli kullanıcılara eklemeli (Spotify hesabının e‑postasıyla) ya da kendi Client ID'ni girebilirsin. Kendi uygulamanda Redirect URI olarak http://127.0.0.1:8898/callback ekle.");
+            let (r, _) = ui.allocate_exact_size(Vec2::new(760.0f32.min(ui.available_width()), 46.0), Sense::hover());
+            let b0 = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top() + 4.0), Vec2::new(190.0, 38.0));
+            if button(ui, "login", b0, if logged_in { "Yeniden bağlan" } else { "Spotify ile bağlan" }, !logged_in, true) {
+                self.acts.push(Act::Login);
+            }
+            let field = Rect::from_min_size(Pos2::new(b0.right() + 10.0, b0.top()), Vec2::new((r.right() - b0.right() - 10.0 - 120.0).max(180.0), 38.0));
+            ui.painter().rect_filled(field, 19.0, Color32::from_white_alpha(24));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(16.0, 10.0))));
+            child.add(egui::TextEdit::singleline(&mut self.setup_client).hint_text("Kendi Client ID'n (isteğe bağlı)").font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+            let b3 = Rect::from_min_size(Pos2::new(field.right() + 10.0, b0.top()), Vec2::new(110.0, 38.0));
+            if button(ui, "cid", b3, "Kaydet", false, true) {
+                self.setup_msg = if webapi::set_client_id(&self.setup_client) {
+                    self.setup_client.clear();
+                    "Client ID kaydedildi. Şimdi “Spotify ile bağlan”a bas.".into()
+                } else {
+                    "Client ID 32 karakterlik bir kod olmalı.".into()
+                };
+            }
+
+            if !self.setup_msg.is_empty() {
+                ui.add_space(14.0);
+                let g = wrapped(ui, &self.setup_msg, f_semi(14.0), accent.gamma_multiply(1.2), 720.0, 3);
+                let (r, _) = ui.allocate_exact_size(g.size() + Vec2::new(38.0, 6.0), Sense::hover());
+                ui.painter().galley(Pos2::new(r.left() + 38.0, r.top()), g, WHITE);
+            }
+            ui.add_space(26.0);
+            if self.soloist_ok {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(300.0, 46.0), Sense::hover());
+                let b = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top()), Vec2::new(180.0, 42.0));
+                if button(ui, "done", b, "Bitti, müziğe geç", true, true) {
+                    self.acts.push(Act::Go(View::Home));
+                }
+            }
+            ui.add_space(30.0);
+        });
+    }
+}

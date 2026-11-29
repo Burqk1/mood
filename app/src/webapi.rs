@@ -10,7 +10,33 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const CLIENT_ID: &str = "3d61b8a6fb274bc99fe1b27b3240a74c";
+const DEFAULT_CLIENT_ID: &str = "3d61b8a6fb274bc99fe1b27b3240a74c";
+
+fn client_id_path() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("muzik").join("client_id.txt")
+}
+
+/// The Web API app id: %APPDATA%\muzik\client_id.txt overrides the built-in one
+/// (a friend can use their own Spotify developer app).
+pub fn client_id() -> String {
+    std::fs::read_to_string(client_id_path()).ok().map(|s| s.trim().to_string()).filter(|s| s.len() == 32 && s.chars().all(|c| c.is_ascii_hexdigit())).unwrap_or_else(|| DEFAULT_CLIENT_ID.to_string())
+}
+
+pub fn set_client_id(id: &str) -> bool {
+    let id = id.trim();
+    if id.is_empty() {
+        let _ = std::fs::remove_file(client_id_path());
+        return true;
+    }
+    if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
+        return false;
+    }
+    let p = client_id_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    std::fs::write(p, id).is_ok()
+}
 const REDIRECT: &str = "http://127.0.0.1:8898/callback";
 const SCOPES: &str = "user-read-private user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-read-recently-played user-top-read user-follow-read user-read-playback-state user-modify-playback-state playlist-modify-public playlist-modify-private user-follow-modify ugc-image-upload user-read-playback-position";
 const API: &str = "https://api.spotify.com/v1";
@@ -285,7 +311,7 @@ impl Api {
         }
         let r = ureq::post("https://accounts.spotify.com/api/token")
             .timeout(Duration::from_secs(15))
-            .send_form(&[("grant_type", "refresh_token"), ("refresh_token", &cur.refresh), ("client_id", CLIENT_ID)]);
+            .send_form(&[("grant_type", "refresh_token"), ("refresh_token", &cur.refresh), ("client_id", &client_id())]);
         match r {
             Ok(resp) => {
                 let v: Value = resp.into_json().map_err(|e| e.to_string())?;
@@ -399,7 +425,8 @@ impl Api {
         let state = rand_str(16);
         let listener = std::net::TcpListener::bind("127.0.0.1:8898").map_err(|e| format!("8898 portu açılamadı: {e}"))?;
         let url = format!(
-            "https://accounts.spotify.com/authorize?client_id={CLIENT_ID}&response_type=code&redirect_uri={}&code_challenge_method=S256&code_challenge={challenge}&state={state}&scope={}",
+            "https://accounts.spotify.com/authorize?client_id={}&response_type=code&redirect_uri={}&code_challenge_method=S256&code_challenge={challenge}&state={state}&scope={}",
+            client_id(),
             enc(REDIRECT),
             enc(SCOPES)
         );
@@ -436,7 +463,7 @@ impl Api {
         };
         let resp = ureq::post("https://accounts.spotify.com/api/token")
             .timeout(Duration::from_secs(15))
-            .send_form(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT), ("client_id", CLIENT_ID), ("code_verifier", &verifier)])
+            .send_form(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", REDIRECT), ("client_id", &client_id()), ("code_verifier", &verifier)])
             .map_err(|e| format!("token alınamadı: {e}"))?;
         let v: Value = resp.into_json().map_err(|e| e.to_string())?;
         self.token_from(&v, None).map(|_| ()).ok_or_else(|| "token yanıtı beklenmedik".into())
@@ -698,7 +725,7 @@ impl Api {
         let v = self.get("/me/player/devices")?;
         let id = v["devices"]
             .as_array()
-            .and_then(|a| a.iter().find(|d| d["name"].as_str() == Some(crate::soloist::DEVICE_NAME)))
+            .and_then(|a| a.iter().find(|d| d["name"].as_str() == Some(crate::soloist::device_name())))
             .and_then(|d| d["id"].as_str())
             .map(String::from)
             .ok_or("“Burak PC” cihazı Spotify'da görünmüyor (Soloist çalışıyor mu?)")?;

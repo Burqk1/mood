@@ -3,3 +3,5 @@ target/
 soloist/
 *.log
 *.png
+dist/
+installer/target/

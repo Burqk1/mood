@@ -11,6 +11,7 @@ mod glass;
 mod images;
 mod lyrics;
 mod menus;
+mod setup;
 mod smtc;
 mod soloist;
 mod views;
@@ -153,6 +154,7 @@ pub enum View {
     Open(Kind, String),
     Now,
     Jam,
+    Setup,
 }
 
 /// Work collected while drawing (the store lock is held then) and run after.
@@ -218,6 +220,13 @@ pub struct App {
     /// player bar artwork rect (start of the shared-element transition)
     bar_art: Rect,
     np_from: Option<(Rect, Instant)>,
+    /// window focused and visible: animations (VU) run only then
+    live: bool,
+    soloist_ok: bool,
+    soloist_checked: Instant,
+    setup_key: String,
+    setup_client: String,
+    setup_msg: String,
 }
 
 impl App {
@@ -267,6 +276,12 @@ impl App {
             accent_fade: None,
             bar_art: Rect::NOTHING,
             np_from: None,
+            live: true,
+            soloist_ok: soloist::installed(),
+            soloist_checked: Instant::now(),
+            setup_key: String::new(),
+            setup_client: String::new(),
+            setup_msg: String::new(),
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -564,7 +579,7 @@ impl App {
             let url = if t.cover_large.is_empty() { t.cover_small.clone() } else { t.cover_large.clone() };
             self.img(ui, &url, 160, art, 10.0);
             let t_now = self.t0.elapsed().as_secs_f32();
-            vu(ui.painter(), Pos2::new(art.right() + 15.0, art.bottom() - 4.0), t_now, st.playing(), rgb(self.accent).gamma_multiply(1.2));
+            vu(ui.painter(), Pos2::new(art.right() + 15.0, art.bottom() - 4.0), t_now, st.playing() && self.live, rgb(self.accent).gamma_multiply(1.2));
             let tw = bar.width() * 0.28 - 110.0;
             let g = wrapped(ui, &t.name, f_semi(15.0), WHITE, tw, 1);
             let title_w = g.size().x;
@@ -614,7 +629,7 @@ impl App {
         let dp = Pos2::new(vol_track.left() - 290.0, bar.center().y);
         if bar.width() > 1100.0 {
             ui.painter().circle_filled(dp, 3.5, dot);
-            ui.painter().text(dp + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, soloist::DEVICE_NAME, f_mono(11.5), dim());
+            ui.painter().text(dp + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, soloist::device_name(), f_mono(11.5), dim());
         }
     }
 
@@ -759,7 +774,7 @@ impl App {
                 "buffering" => "Yükleniyor…",
                 _ => "Hazır",
             };
-            (if st.is_active { Color32::from_rgb(80, 220, 120) } else { dim() }, format!("{} · {}", soloist::DEVICE_NAME, s))
+            (if st.is_active { Color32::from_rgb(80, 220, 120) } else { dim() }, format!("{} · {}", soloist::device_name(), s))
         };
         let sp = Pos2::new(rect.left() + 70.0, rect.top() + 36.0);
         ui.painter().circle_filled(sp + Vec2::new(4.0, 0.0), 4.0, dot);
@@ -881,6 +896,12 @@ impl eframe::App for App {
             windows_sys::Win32::Graphics::Dwm::DwmFlush();
         }
         self.images.poll(&ctx);
+        let (focused, minimized) = ctx.input(|i| (i.viewport().focused.unwrap_or(true), i.viewport().minimized.unwrap_or(false)));
+        self.live = focused && !minimized;
+        if self.soloist_checked.elapsed() > Duration::from_secs(3) {
+            self.soloist_checked = Instant::now();
+            self.soloist_ok = soloist::installed();
+        }
         let st = self.engine.state.lock().unwrap().clone();
 
         // album art → ambient background + accent
@@ -1086,10 +1107,14 @@ impl eframe::App for App {
                 ctx.request_repaint_after(due - Instant::now());
             }
         }
-        if st.playing() && !self.mini {
+        // repaint budget: animated only when focused; minimised = event driven only
+        if minimized {
+        } else if st.playing() && !self.mini && self.live {
             ctx.request_repaint_after(Duration::from_millis(100));
-        } else if st.playing() || self.seek_drag.is_some() || self.vol_drag.is_some() {
+        } else if self.seek_drag.is_some() || self.vol_drag.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
+        } else if st.playing() {
+            ctx.request_repaint_after(Duration::from_millis(if self.live { 250 } else { 1000 }));
         }
     }
 }

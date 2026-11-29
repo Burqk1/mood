@@ -13,7 +13,28 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
 pub const WS_ADDR: &str = "127.0.0.1:9090";
-pub const DEVICE_NAME: &str = "Burak PC";
+/// Name shown in Spotify Connect: %LOCALAPPDATA%\Muzik\device_name.txt,
+/// otherwise "<Username> PC".
+pub fn device_name() -> &'static str {
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        if let Ok(s) = std::fs::read_to_string(data_dir().join("device_name.txt")) {
+            let s = s.trim().to_string();
+            if !s.is_empty() {
+                return s;
+            }
+        }
+        let user = std::env::var("USERNAME").unwrap_or_default();
+        let mut c = user.chars();
+        let cap: String = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+        if cap.is_empty() { "Müzik PC".into() } else { format!("{cap} PC") }
+    })
+}
+
+/// %LOCALAPPDATA%\Muzik (Soloist install, device name)
+pub fn data_dir() -> std::path::PathBuf {
+    std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Muzik")
+}
 
 #[derive(Clone, Default, PartialEq)]
 pub struct Track {
@@ -127,9 +148,86 @@ impl Engine {
 }
 
 pub fn soloist_path() -> std::path::PathBuf {
-    std::env::var_os("MUZIK_SOLOIST")
-        .map(Into::into)
-        .unwrap_or_else(|| r"C:\proje_buyuk\muzik\soloist\bin\soloist.exe".into())
+    if let Some(p) = std::env::var_os("MUZIK_SOLOIST") {
+        return p.into();
+    }
+    let local = data_dir().join("soloist");
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+    let cands = [
+        local.join("bin").join("soloist.exe"),
+        local.join("soloist.exe"),
+        exe_dir.join("soloist").join("bin").join("soloist.exe"),
+        exe_dir.join("soloist").join("soloist.exe"),
+        std::path::PathBuf::from(r"C:\proje_buyuk\muzik\soloist\bin\soloist.exe"),
+    ];
+    cands.iter().find(|p| p.exists()).cloned().unwrap_or_else(|| cands[0].clone())
+}
+
+pub fn installed() -> bool {
+    soloist_path().exists()
+}
+
+/// Newest Soloist Windows zip in the Downloads folder.
+pub fn find_zip() -> Option<std::path::PathBuf> {
+    let dl = std::path::PathBuf::from(std::env::var("USERPROFILE").ok()?).join("Downloads");
+    std::fs::read_dir(dl)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().to_lowercase();
+            n.starts_with("soloist") && n.contains("windows") && n.ends_with(".zip")
+        })
+        .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
+        .map(|e| e.path())
+}
+
+/// Extract the official Soloist zip into %LOCALAPPDATA%\Muzik\soloist (tar.exe ships with Windows).
+pub fn install_zip(zip: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let dir = data_dir().join("soloist");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out = std::process::Command::new("tar")
+        .arg("-xf")
+        .arg(zip)
+        .arg("-C")
+        .arg(&dir)
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|e| format!("tar çalıştırılamadı: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("Zip açılamadı: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    if installed() { Ok(()) } else { Err("Zip içinde soloist.exe bulunamadı".into()) }
+}
+
+/// `soloist setup-api-key` reads the key from stdin.
+pub fn set_api_key(key: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::windows::process::CommandExt;
+    let mut child = std::process::Command::new(soloist_path())
+        .arg("setup-api-key")
+        .creation_flags(0x0800_0000)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Soloist başlatılamadı: {e}"))?;
+    if let Some(mut i) = child.stdin.take() {
+        let _ = writeln!(i, "{}", key.trim());
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let msg = String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+        Err(format!("Anahtar kaydedilemedi: {}", msg.trim()))
+    }
+}
+
+/// Stop the running Soloist so the engine starts it again (picks up a new key).
+pub fn restart() {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("taskkill").args(["/IM", "soloist.exe", "/F"]).creation_flags(0x0800_0000).output();
 }
 
 fn spawn_soloist() -> Result<(), String> {
@@ -139,7 +237,7 @@ fn spawn_soloist() -> Result<(), String> {
         return Err(format!("soloist.exe bulunamadı: {}", exe.display()));
     }
     std::process::Command::new(&exe)
-        .args(["-n", DEVICE_NAME, "--ws", WS_ADDR, "--cache-size", "500"])
+        .args(["-n", device_name(), "--ws", WS_ADDR, "--cache-size", "500"])
         .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

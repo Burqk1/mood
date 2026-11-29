@@ -350,30 +350,9 @@ pub fn dark_titlebar() -> bool {
 }
 
 /// 64x64 app icon: accent disc with a vinyl groove and a light centre.
+/// 64×64 RGBA window icon (same artwork as icon.ico).
 pub fn icon_rgba() -> Vec<u8> {
-    let n = 64usize;
-    let mut v = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let (fx, fy) = (x as f32 + 0.5 - 32.0, y as f32 + 0.5 - 32.0);
-            let d = (fx * fx + fy * fy).sqrt();
-            let a = ((31.0 - d).clamp(0.0, 1.0) * 255.0) as u8;
-            let t = (x + y) as f32 / (2.0 * n as f32);
-            let mut c = [(0.95 - 0.45 * t), (0.30 + 0.05 * t), (0.70 + 0.25 * t)];
-            if (d - 21.0).abs() < 1.2 || (d - 15.0).abs() < 0.9 {
-                c = [c[0] * 0.75, c[1] * 0.75, c[2] * 0.75];
-            }
-            if d < 7.0 {
-                c = [1.0, 1.0, 1.0];
-            }
-            let i = (y * n + x) * 4;
-            v[i] = (c[0] * 255.0) as u8;
-            v[i + 1] = (c[1] * 255.0) as u8;
-            v[i + 2] = (c[2] * 255.0) as u8;
-            v[i + 3] = a;
-        }
-    }
-    v
+    include_bytes!("../icon64.rgba").to_vec()
 }
 
 // ---------------------------------------------------------------- Soloist expiry
