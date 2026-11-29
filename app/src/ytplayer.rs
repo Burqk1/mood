@@ -220,6 +220,16 @@ const WRY_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProt
 
 /// WebView2 browser arguments. `MOOD_YT_ARGS` (debug builds) replaces them
 /// for measurements.
+///
+/// Measured 2026-11-29 (test window, video playing, private bytes of all
+/// msedgewebview2 processes; ~360 MB with these defaults, the GPU process
+/// is ~185 MB of it): `--renderer-process-limit=1` (+ site isolation off)
+/// -10..15 MB (noise level), `--enable-low-end-device-mode`,
+/// `--disable-gpu-rasterization`, `--force-gpu-mem-available-mb`,
+/// SpareRenderer/BackForwardCache/Translate off, in-process audio: no gain.
+/// `--disable-gpu` saves ~135 MB but software decoding doubles the CPU of
+/// a large player (16 -> 35 % of a core at 960×540), so it is not used.
+/// Nothing beyond wry's defaults is kept.
 fn browser_args() -> String {
     if cfg!(debug_assertions) {
         if let Ok(a) = std::env::var("MOOD_YT_ARGS") {
@@ -645,10 +655,16 @@ pub fn debug_from_env() -> Option<String> {
     std::env::var("MOOD_YT_TEST").ok().filter(|v| valid_video_id(v.trim())).map(|v| v.trim().to_string())
 }
 
+fn player_size() -> (f32, f32) {
+    std::env::var("MOOD_YT_SIZE").ok().and_then(|s| { let (w, h) = s.split_once('x')?; Some((w.parse().ok()?, h.parse().ok()?)) }).map_or((MIN_W, MIN_H), |(w, h): (f32, f32)| (w.max(MIN_W), h.max(MIN_H)))
+}
+
 pub fn run_debug(video: String) -> eframe::Result {
+    // MOOD_YT_SIZE=WxH: player size (default the smallest allowed)
+    let size = player_size();
     let opts = eframe::NativeOptions {
         // (does not take the focus from whatever the user is doing)
-        viewport: egui::ViewportBuilder::default().with_title("Mood YouTube test").with_inner_size([560.0, 420.0]).with_min_inner_size([420.0, 360.0]).with_active(false),
+        viewport: egui::ViewportBuilder::default().with_title("Mood YouTube test").with_inner_size([(size.0 + 40.0).max(560.0), (size.1 + 220.0).max(420.0)]).with_min_inner_size([420.0, 360.0]).with_active(false),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -775,7 +791,7 @@ impl eframe::App for Debug {
             return;
         }
         egui::CentralPanel::default().show(ui, |ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(MIN_W, MIN_H), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(player_size().0, player_size().1), egui::Sense::hover());
             self.player.set_rect(rect, ctx.pixels_per_point());
             ui.label(format!("{:?}  {:.1} / {:.1} s  vol {}", self.player.state(), self.pos as f32 / 1000.0, self.dur as f32 / 1000.0, self.vol));
             ui.horizontal(|ui| {
