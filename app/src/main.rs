@@ -84,6 +84,28 @@ pub struct GlassCtx {
 }
 pub static GLASS: Mutex<Option<GlassCtx>> = Mutex::new(None);
 
+/// Is the focused top-level window one of ours?
+fn own_window_foreground() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        pid == std::process::id()
+    }
+}
+
+/// Ask Windows to trim this process's working set (Task Manager "Memory").
+fn trim_working_set() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
 /// Paint a Liquid Glass pane for `r` on the layer of `ui` (call before the
 /// layer's content).
 pub fn glass_under(ui: &egui::Ui, r: Rect, rad: f32) {
@@ -374,8 +396,23 @@ impl App {
             std::thread::spawn(move || {
                 let tray = tray::Tray::start(ctx.clone());
                 let mut last_tip = String::new();
+                let mut bg_since: Option<Instant> = None;
+                let mut last_trim: Option<Instant> = None;
                 loop {
                     std::thread::sleep(Duration::from_millis(120));
+                    // Most of the RAM is the GPU driver's one-off load. While the
+                    // window is not in front, hand unused pages back to Windows
+                    // (they page back in quickly when needed).
+                    if !own_window_foreground() {
+                        let since = *bg_since.get_or_insert_with(Instant::now);
+                        if since.elapsed() > Duration::from_secs(5) && last_trim.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                            trim_working_set();
+                            last_trim = Some(Instant::now());
+                        }
+                    } else {
+                        bg_since = None;
+                        last_trim = None;
+                    }
                     if QUIT.load(std::sync::atomic::Ordering::Relaxed) {
                         break;
                     }
