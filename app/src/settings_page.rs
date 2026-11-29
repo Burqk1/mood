@@ -79,8 +79,9 @@ fn info_row(ui: &mut egui::Ui, label: &str, hint: &str) -> Rect {
     r
 }
 
-/// Clipboard text (Win32) for the "Yapıştır" button.
-fn clipboard_text() -> Option<String> {
+/// Clipboard text (Win32). eframe is built without clipboard support, so
+/// this also feeds Ctrl+V into text fields (see `App::raw_input_hook`).
+pub(crate) fn clipboard_text() -> Option<String> {
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     unsafe {
@@ -115,6 +116,8 @@ struct YtKeyUi {
     /// None = not tested; Some(None) = running; Some(Some(result)) = done
     test: TestSlot,
     msg: String,
+    /// last time the clipboard was checked for a key
+    last_peek: f64,
 }
 
 impl App {
@@ -192,6 +195,19 @@ impl App {
             ui.painter().rect_filled(field, 16.0, Color32::from_white_alpha(24));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(14.0, 6.0))));
             child.add(egui::TextEdit::singleline(&mut k.draft).hint_text("AIza…").password(true).font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+            // A copied Google key is picked up on its own (checked once a second).
+            let now = ui.input(|i| i.time);
+            let auto = k.draft.is_empty() && now - k.last_peek > 1.0;
+            if auto {
+                k.last_peek = now;
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            if auto {
+                if let Some(t) = clipboard_text().map(|t| t.trim().to_string()).filter(|t| crate::youtube::looks_like_key(t)) {
+                    k.draft = t;
+                    k.msg = "Anahtar panodan alındı, “Kaydet”e bas".into();
+                }
+            }
             if pill_btn(ui, "yt-paste", b1, "\u{E77F}", "Yapıştır", None) {
                 match clipboard_text().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
                     Some(t) => {

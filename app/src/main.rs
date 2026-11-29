@@ -604,6 +604,18 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Ctrl+V: eframe is built without clipboard support, so turn the key
+    /// press into a paste event from the Win32 clipboard.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let ctrl_v = raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: Key::V, pressed: true, modifiers, .. } if modifiers.command));
+        let has_paste = raw.events.iter().any(|e| matches!(e, egui::Event::Paste(_)));
+        if ctrl_v && !has_paste {
+            if let Some(t) = settings_page::clipboard_text().filter(|t| !t.is_empty()) {
+                raw.events.push(egui::Event::Paste(t.replace(['\r', '\n'], " ")));
+            }
+        }
+    }
+
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
         self.yt.destroy();
