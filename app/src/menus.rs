@@ -33,7 +33,7 @@ pub enum Dialog {
     Delete(String, String),
     Discord(String, bool),
     /// (chosen, colour before the dialog opened)
-    Color([f32; 3], [f32; 3]),
+    Color([f32; 3], [f32; 3], String),
 }
 
 #[derive(Clone)]
@@ -73,6 +73,7 @@ enum PA {
     AccentAuto,
     AccentPin,
     AccentPick,
+    Profile([f32; 3]),
 }
 
 struct Item {
@@ -80,14 +81,15 @@ struct Item {
     label: String,
     act: Option<PA>,
     on: bool,
+    dot: Option<[f32; 3]>,
 }
 
 fn item(icon: &'static str, label: impl Into<String>, act: PA) -> Item {
-    Item { icon, label: label.into(), act: Some(act), on: false }
+    Item { icon, label: label.into(), act: Some(act), on: false, dot: None }
 }
 
 fn head(label: impl Into<String>) -> Item {
-    Item { icon: "", label: label.into(), act: None, on: false }
+    Item { icon: "", label: label.into(), act: None, on: false, dot: None }
 }
 
 /// spotify:track:abc → https://open.spotify.com/track/abc
@@ -198,8 +200,14 @@ impl App {
                 v.push(item(I_MINI, "Mini oynatıcı", PA::Mini));
                 v.push(head("TEMA RENGİ"));
                 v.push(Item { on: self.settings.accent.is_none(), ..item(I_MUSIC, "Kapak fotoğrafına göre", PA::AccentAuto) });
-                v.push(Item { on: self.settings.accent.is_some(), ..item(I_CHECK, if self.settings.accent.is_some() { "Sabit renk (şu anki)" } else { "Bu rengi sabitle" }, PA::AccentPin) });
-                v.push(item(I_EDIT, "Renk seç…", PA::AccentPick));
+                for (name, c) in &self.settings.profiles {
+                    let on = self.settings.accent.is_some_and(|a| (0..3).all(|k| (a[k] - c[k]).abs() < 0.01));
+                    v.push(Item { on, dot: Some(*c), ..item(I_MUSIC, name.clone(), PA::Profile(*c)) });
+                }
+                if self.settings.accent.is_none() {
+                    v.push(item(crate::I_HEART, "Bu rengi sabitle", PA::AccentPin));
+                }
+                v.push(item(I_EDIT, "Renk seç / profil kaydet…", PA::AccentPick));
                 v.push(head("UYGULAMA"));
                 v.push(Item { on: self.settings.close_to_tray, ..item(I_MINI, "Kapatınca tepside çalmaya devam et", PA::TrayClose) });
                 v.push(Item { on: crate::tray::autostart_enabled(), ..item(I_REFRESH, "Windows ile başlat", PA::Autostart) });
@@ -269,7 +277,15 @@ impl App {
                         ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(22));
                     }
                     let col = if it.on { rgb(accent) } else { WHITE };
-                    ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, it.icon, f_icon(14.0), col);
+                    match it.dot {
+                        Some(c) => {
+                            ui.painter().circle_filled(Pos2::new(r.left() + 20.0, r.center().y), 7.0, rgb(c));
+                            ui.painter().circle_stroke(Pos2::new(r.left() + 20.0, r.center().y), 7.5, egui::Stroke::new(1.0, Color32::from_white_alpha(60)));
+                        }
+                        None => {
+                            ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::CENTER_CENTER, it.icon, f_icon(14.0), col);
+                        }
+                    }
                     let g = wrapped(ui, &it.label, f_semi(13.5), col, iw - 74.0, 1);
                     ui.painter().galley(Pos2::new(r.left() + 42.0, r.center().y - g.size().y / 2.0), g, WHITE);
                     if it.on {
@@ -371,7 +387,12 @@ impl App {
                 self.settings.save();
                 self.api.toast("Bu renk sabitlendi".into());
             }
-            PA::AccentPick => self.dialog = Some(Dialog::Color(self.accent, self.accent)),
+            PA::AccentPick => self.dialog = Some(Dialog::Color(self.accent, self.accent, String::new())),
+            PA::Profile(c) => {
+                self.settings.accent = Some(c);
+                self.settings.save();
+                self.accent_fade = Some((self.accent, c, Instant::now()));
+            }
             PA::TrayClose => {
                 self.settings.close_to_tray = !self.settings.close_to_tray;
                 self.settings.save();
@@ -503,8 +524,15 @@ impl App {
         let Some(mut d) = self.dialog.take() else { return };
         let screen = ui.max_rect();
         let ctx = ui.ctx().clone();
-        let tall = matches!(d, Dialog::Discord(..) | Dialog::Color(..));
-        let panel = Rect::from_center_size(screen.center() - Vec2::new(0.0, 40.0), Vec2::new(440.0, if tall { 236.0 } else { 196.0 }));
+        let height = match d {
+            Dialog::Color(..) => 380.0,
+            Dialog::Discord(..) => 236.0,
+            _ => 196.0,
+        };
+        let panel = Rect::from_center_size(screen.center() - Vec2::new(0.0, 30.0), Vec2::new(460.0, height));
+        let profiles = self.settings.profiles.clone();
+        let mut prof_save: Option<(String, [f32; 3])> = None;
+        let mut prof_del: Option<usize> = None;
         let accent = self.accent;
         let mut done: Option<bool> = None; // Some(true) = confirm
         let mut preview: Option<[f32; 3]> = None;
@@ -526,7 +554,7 @@ impl App {
             ui.painter().text(panel.min + Vec2::new(26.0, 34.0), Align2::LEFT_CENTER, title, f_serif(24.0), WHITE);
             let field = Rect::from_min_size(panel.min + Vec2::new(26.0, 64.0), Vec2::new(panel.width() - 52.0, 44.0));
             match &mut d {
-                Dialog::Color(c, _) => {
+                Dialog::Color(c, _, pname) => {
                     const PRESETS: [[f32; 3]; 10] = [
                         [0.93, 0.66, 0.20], [0.95, 0.45, 0.35], [0.92, 0.36, 0.55], [0.75, 0.35, 0.65], [0.55, 0.42, 0.90],
                         [0.30, 0.55, 0.95], [0.20, 0.72, 0.80], [0.35, 0.78, 0.50], [0.80, 0.80, 0.82], [0.62, 0.56, 0.48],
@@ -555,6 +583,63 @@ impl App {
                             preview = Some(*c);
                         }
                     });
+                    // saved profiles
+                    let mut y = field.top() + 92.0;
+                    let g = kicker(ui, "PROFİLLERİM", 10.0, faint());
+                    ui.painter().galley(Pos2::new(field.left(), y), g, WHITE);
+                    y += 22.0;
+                    if profiles.is_empty() {
+                        ui.painter().text(Pos2::new(field.left(), y + 12.0), Align2::LEFT_CENTER, "Henüz kayıtlı renk yok", f_reg(13.0), faint());
+                        y += 30.0;
+                    } else {
+                        let mut x = field.left();
+                        for (i, (name, pc)) in profiles.iter().enumerate() {
+                            let g = wrapped(ui, name, f_semi(13.0), WHITE, 120.0, 1);
+                            let chip_w = 14.0 + 16.0 + 8.0 + g.size().x + 26.0;
+                            if x + chip_w > field.right() {
+                                x = field.left();
+                                y += 38.0;
+                            }
+                            if y > field.top() + 170.0 {
+                                break;
+                            }
+                            let chip = Rect::from_min_size(Pos2::new(x, y), Vec2::new(chip_w, 32.0));
+                            let resp = ui.interact(chip, egui::Id::new(("prof", i)), Sense::click());
+                            let sel = (0..3).all(|k| (pc[k] - c[k]).abs() < 0.01);
+                            ui.painter().rect_filled(chip, 16.0, Color32::from_white_alpha(if sel { 40 } else if resp.hovered() { 28 } else { 16 }));
+                            if sel {
+                                ui.painter().rect_stroke(chip, 16.0, egui::Stroke::new(1.0, Color32::from_white_alpha(120)), egui::StrokeKind::Inside);
+                            }
+                            ui.painter().circle_filled(Pos2::new(chip.left() + 18.0, chip.center().y), 7.0, rgb(*pc));
+                            ui.painter().galley(Pos2::new(chip.left() + 32.0, chip.center().y - g.size().y / 2.0), g, WHITE);
+                            let xr = Rect::from_center_size(Pos2::new(chip.right() - 14.0, chip.center().y), Vec2::splat(18.0));
+                            let xresp = ui.interact(xr, egui::Id::new(("prof-x", i)), Sense::click());
+                            ui.painter().text(xr.center(), Align2::CENTER_CENTER, crate::extras::I_CLOSE, f_icon(8.0), if xresp.hovered() { WHITE } else { faint() });
+                            if xresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                prof_del = Some(i);
+                            } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                *c = *pc;
+                                preview = Some(*pc);
+                            }
+                            x += chip_w + 8.0;
+                        }
+                        y += 44.0;
+                    }
+                    // save current colour as a profile
+                    let f2 = Rect::from_min_size(Pos2::new(field.left(), y), Vec2::new(field.width() - 130.0, 38.0));
+                    ui.painter().rect_filled(f2, 19.0, Color32::from_white_alpha(24));
+                    ui.painter().circle_filled(Pos2::new(f2.left() + 19.0, f2.center().y), 7.0, rgb(*c));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(f2.min + Vec2::new(34.0, 10.0), f2.max - Vec2::new(14.0, 6.0))));
+                    let resp = child.add(egui::TextEdit::singleline(pname).hint_text("Profil adı (ör. Gece mavisi)").font(f_reg(14.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+                    let sb = Rect::from_min_size(Pos2::new(f2.right() + 10.0, y), Vec2::new(120.0, 38.0));
+                    let sresp = ui.interact(sb, egui::Id::new("prof-save"), Sense::click());
+                    let ok = !pname.trim().is_empty();
+                    ui.painter().rect_filled(sb, 19.0, Color32::from_white_alpha(if !ok { 12 } else if sresp.hovered() { 46 } else { 30 }));
+                    ui.painter().text(sb.center(), Align2::CENTER_CENTER, "Profil kaydet", f_semi(13.0), if ok { WHITE } else { faint() });
+                    if ok && (sresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)))) {
+                        prof_save = Some((pname.trim().to_string(), *c));
+                        pname.clear();
+                    }
                 }
                 Dialog::Discord(text, focused) => {
                     let g = wrapped(ui, "discord.com/developers/applications → New Application (adı “Müzik” olsun) → Application ID'yi kopyala ve buraya yapıştır.", f_reg(13.0), dim(), field.width(), 2);
@@ -615,10 +700,24 @@ impl App {
             self.accent = c;
             self.accent_fade = None;
         }
+        if let Some((name, c)) = prof_save {
+            match self.settings.profiles.iter_mut().find(|p| p.0.eq_ignore_ascii_case(&name)) {
+                Some(p) => p.1 = c,
+                None => self.settings.profiles.push((name.clone(), c)),
+            }
+            self.settings.save();
+            self.api.toast(format!("“{name}” profili kaydedildi"));
+        }
+        if let Some(i) = prof_del {
+            if i < self.settings.profiles.len() {
+                self.settings.profiles.remove(i);
+                self.settings.save();
+            }
+        }
         match done {
             None => self.dialog = Some(d),
             Some(false) => {
-                if let Dialog::Color(_, prev) = d {
+                if let Dialog::Color(_, prev, _) = d {
                     self.accent = prev;
                 }
             }
@@ -631,7 +730,7 @@ impl App {
                     }
                     self.api.delete_playlist(id);
                 }
-                Dialog::Color(c, _) => {
+                Dialog::Color(c, _, _) => {
                     self.accent = c;
                     self.settings.accent = Some(c);
                     self.settings.save();

@@ -15,11 +15,13 @@ pub struct Settings {
     pub visualizer: bool,
     /// fixed theme colour; None = follow the album cover
     pub accent: Option<[f32; 3]>,
+    /// saved colour profiles (name, rgb)
+    pub profiles: Vec<(String, [f32; 3])>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, accent: None }
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, accent: None, profiles: Vec::new() }
     }
 }
 
@@ -37,6 +39,17 @@ impl Settings {
             audio_device: v["audio_device"].as_str().filter(|s| !s.is_empty()).map(String::from),
             close_to_tray: v["close_to_tray"].as_bool().unwrap_or(d.close_to_tray),
             visualizer: v["visualizer"].as_bool().unwrap_or(d.visualizer),
+            profiles: v["profiles"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|p| {
+                            let c = p["c"].as_array().filter(|c| c.len() == 3)?;
+                            Some((p["name"].as_str()?.to_string(), [c[0].as_f64()? as f32, c[1].as_f64()? as f32, c[2].as_f64()? as f32]))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             accent: v["accent"].as_array().filter(|a| a.len() == 3).map(|a| [a[0].as_f64().unwrap_or(0.5) as f32, a[1].as_f64().unwrap_or(0.5) as f32, a[2].as_f64().unwrap_or(0.5) as f32]),
         }
     }
@@ -48,6 +61,7 @@ impl Settings {
             "audio_device": self.audio_device.clone().unwrap_or_default(),
             "close_to_tray": self.close_to_tray,
             "visualizer": self.visualizer,
+            "profiles": self.profiles.iter().map(|(n, c)| json!({"name": n, "c": [c[0], c[1], c[2]]})).collect::<Vec<_>>(),
             "accent": self.accent.map(|a| json!([a[0], a[1], a[2]])).unwrap_or(Value::Null),
         });
         let p = path();
