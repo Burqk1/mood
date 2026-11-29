@@ -1447,12 +1447,8 @@ impl eframe::App for App {
                         p.text(ic, Align2::CENTER_CENTER, menus::I_CHECK, f_icon(10.0), if l > 150.0 { Color32::from_rgb(16, 14, 20) } else { WHITE });
                     }
                     p.galley(Pos2::new(r.left() + 44.0, r.center().y - g.size().y / 2.0), g, WHITE.gamma_multiply(vis.max(0.2)));
-                    // remaining time hairline
-                    let left = 1.0 - e / LIFE;
-                    let lr = Rect::from_min_size(Pos2::new(r.left() + rad, r.bottom() - 3.0), Vec2::new((r.width() - 2.0 * rad) * left, 1.5));
-                    p.rect_filled(lr, 1.0, if bad { Color32::from_rgb(220, 70, 80) } else { accent }.gamma_multiply(0.8));
                 });
-                ctx.request_repaint_after(Duration::from_millis(if k_in < 1.0 || k_out < 1.0 { 16 } else { 120 }));
+                ctx.request_repaint_after(if k_in < 1.0 || k_out < 1.0 { Duration::from_millis(16) } else { Duration::from_secs_f32((LIFE - 0.35 - e).max(0.016)) });
             } else {
                 self.toast_at = None;
             }
