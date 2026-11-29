@@ -365,6 +365,9 @@ pub struct App {
     own_pls: Vec<(String, String)>,
     /// scroll-area salt of the table under the next page header (collapse on scroll)
     hdr_salt: Option<String>,
+    mini_anim: Option<extras::MiniAnim>,
+    /// window size to return to when leaving the mini player
+    mini_restore: Option<Vec2>,
     /// distinct colours of the current cover (colour picker)
     cover_palette: Vec<[f32; 3]>,
     /// local custom order of Liked Songs (uris)
@@ -526,6 +529,8 @@ impl App {
             logo_tex: None,
             own_pls: Vec::new(),
             hdr_salt: None,
+            mini_anim: None,
+            mini_restore: None,
             cover_palette: Vec::new(),
             liked_order: std::fs::read_to_string(views::liked_order_path()).ok().and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default(),
             autoscroll: None,
@@ -1601,6 +1606,10 @@ impl eframe::App for App {
             }
         }
 
+        let mini_alpha = self.tick_mini_anim();
+        if mini_alpha < 1.0 {
+            ui.set_opacity(mini_alpha);
+        }
         let rect = ui.max_rect();
         let m = 12.0;
         let np = self.view == View::Now;

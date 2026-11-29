@@ -36,6 +36,14 @@ fn lc(s: &str) -> String {
     s.to_lowercase().replace('ı', "i").replace('İ', "i")
 }
 
+pub struct MiniAnim {
+    pub t0: Instant,
+    pub from: Vec2,
+    pub to: Vec2,
+    pub to_mini: bool,
+    pub swapped: bool,
+}
+
 impl App {
     pub(crate) fn palette_items(&self) -> Vec<PalItem> {
         let q = lc(self.palette.q.trim());
@@ -179,21 +187,55 @@ impl App {
 
     // ---------------------------------------------------------------- mini player
 
+    /// Mini player on/off: the window resizes smoothly (see `tick_mini_anim`)
+    /// and the content fades out, swaps at the midpoint and fades back in.
     pub(crate) fn set_mini(&mut self, on: bool) {
-        if self.mini == on {
+        let target = self.mini_anim.as_ref().map_or(self.mini, |a| a.to_mini);
+        if target == on {
             return;
         }
-        self.mini = on;
-        let ctx = &self.ctx;
-        if on {
-            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(300.0, 440.0)));
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(360.0, 520.0)));
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+        let ctx = self.ctx.clone();
+        let from = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size())).unwrap_or(if self.mini { Vec2::new(360.0, 520.0) } else { Vec2::new(1380.0, 860.0) });
+        if !on {
+            self.mini_restore = self.mini_restore.or(Some(Vec2::new(1380.0, 860.0)));
         } else {
-            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(1040.0, 660.0)));
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(1380.0, 860.0)));
+            self.mini_restore = Some(from);
         }
+        let to = if on { Vec2::new(360.0, 520.0) } else { self.mini_restore.unwrap_or(Vec2::new(1380.0, 860.0)) };
+        // allow every intermediate size during the animation
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(300.0, 440.0)));
+        if !on {
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+        }
+        self.mini_anim = Some(MiniAnim { t0: Instant::now(), from, to, to_mini: on, swapped: false });
+        ctx.request_repaint();
+    }
+
+    /// Called every frame: interpolates the window size and swaps the layout halfway.
+    pub(crate) fn tick_mini_anim(&mut self) -> f32 {
+        let Some(a) = self.mini_anim.as_mut() else { return 1.0 };
+        const DUR: f32 = 0.32;
+        let k = (a.t0.elapsed().as_secs_f32() / DUR).min(1.0);
+        let e = k * k * (3.0 - 2.0 * k);
+        let size = a.from + (a.to - a.from) * e;
+        self.ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        if !a.swapped && k >= 0.5 {
+            a.swapped = true;
+            self.mini = a.to_mini;
+        }
+        let alpha = if k < 0.5 { 1.0 - k * 2.0 } else { (k - 0.5) * 2.0 };
+        if k >= 1.0 {
+            let to_mini = a.to_mini;
+            self.mini_anim = None;
+            if to_mini {
+                self.ctx.send_viewport_cmd(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            } else {
+                self.ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(1040.0, 660.0)));
+            }
+            return 1.0;
+        }
+        self.ctx.request_repaint();
+        alpha.clamp(0.0, 1.0)
     }
 
     /// Layout of the mini player: (artwork, glass card).
