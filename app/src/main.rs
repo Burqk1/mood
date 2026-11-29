@@ -444,7 +444,7 @@ impl App {
             self.set_mini(true);
         }
         let dot = if st.is_active { Color32::from_rgb(80, 220, 120) } else { faint() };
-        let dp = Pos2::new(vol_track.left() - 150.0, bar.center().y);
+        let dp = Pos2::new(vol_track.left() - 214.0, bar.center().y);
         if bar.width() > 1000.0 {
             ui.painter().circle_filled(dp, 3.5, dot);
             ui.painter().text(dp + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, soloist::DEVICE_NAME, f_semi(12.0), dim());

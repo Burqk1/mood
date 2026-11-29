@@ -211,9 +211,10 @@ fn own_window() -> Option<windows_sys::Win32::Foundation::HWND> {
         unsafe {
             GetWindowThreadProcessId(h, &mut pid);
             if pid == std::process::id() {
-                let mut t = [0u16; 16];
-                let n = GetWindowTextW(h, t.as_mut_ptr(), 16);
-                if String::from_utf16_lossy(&t[..n.max(0) as usize]) == "Müzik" {
+                let mut t = [0u16; 32];
+                let n = GetWindowTextW(h, t.as_mut_ptr(), t.len() as i32);
+                let n = (n.max(0) as usize).min(t.len());
+                if String::from_utf16_lossy(&t[..n]) == "Müzik" {
                     *(out as *mut HWND) = h;
                     return 0;
                 }
