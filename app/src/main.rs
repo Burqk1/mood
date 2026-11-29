@@ -996,7 +996,7 @@ impl eframe::App for App {
                 let k_out = ((LIFE - e) / 0.35).min(1.0);
                 let ease = |k: f32| 1.0 - (1.0 - k).powi(3);
                 let vis = ease(k_in).min(ease(k_out));
-                let bad = ["edilemedi", "lamadı", "lemedi", "namadı", "alınamadı", "bulunamadı", "Geçersiz", "hata", "Hata"].iter().any(|w| m.contains(w));
+                let bad = ["edilemedi", "lamadı", "lemedi", "namadı", "alınamadı", "bulunamadı", "vermedi", "Geçersiz", "hata", "Hata"].iter().any(|w| m.contains(w));
                 let accent = rgb(self.accent);
                 let g = wrapped(ui, &m, f_semi(13.5), WHITE, 520.0, 2);
                 let size = Vec2::new(g.size().x + 64.0, (g.size().y + 22.0).max(44.0));
