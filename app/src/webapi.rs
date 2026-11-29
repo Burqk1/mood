@@ -579,14 +579,7 @@ impl Api {
         });
         self.spawn(|api| api.load_liked());
         self.spawn(|api| {
-            match api.get("/me/player/recently-played?limit=40") {
-                Ok(v) => {
-                    let mut seen = std::collections::HashSet::new();
-                    let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().filter_map(|i| track_of(&i["track"])).filter(|t| seen.insert(t.uri.clone())).collect()).unwrap_or_default();
-                    api.store.lock().unwrap().recent = rows;
-                }
-                Err(e) => api.set_err("recent", e),
-            }
+            api.load_recent();
             match api.get("/me/top/artists?limit=12&time_range=medium_term") {
                 Ok(v) => {
                     let c: Vec<Card> = v["items"].as_array().map(|a| a.iter().filter_map(|x| card_of(x, Kind::Artist, "")).collect()).unwrap_or_default();
@@ -891,6 +884,35 @@ impl Api {
                 api.store.lock().unwrap().device_id = None;
                 api.toast(format!("Çalınamadı: {e}"));
             }
+        });
+    }
+
+    /// Recently played songs (newest first, no repeats).
+    pub fn load_recent(&self) {
+        match self.get("/me/player/recently-played?limit=40") {
+            Ok(v) => {
+                let mut seen = std::collections::HashSet::new();
+                let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().filter_map(|i| track_of(&i["track"])).filter(|t| seen.insert(t.uri.clone())).collect()).unwrap_or_default();
+                self.store.lock().unwrap().recent = rows;
+            }
+            Err(e) => self.set_err("recent", e),
+        }
+    }
+
+    /// Refresh the recent list in the background, at most once a minute.
+    pub fn refresh_recent(self: &Arc<Self>) {
+        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+        {
+            let mut g = LAST.lock().unwrap();
+            if g.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60)) {
+                return;
+            }
+            *g = Some(std::time::Instant::now());
+        }
+        let api = self.clone();
+        std::thread::spawn(move || {
+            api.load_recent();
+            api.ctx.request_repaint();
         });
     }
 

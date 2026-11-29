@@ -89,6 +89,50 @@ pub fn rel_time(ts: i64) -> String {
     }
 }
 
+// ------------------------------------------------------------ recent searches
+
+static RECENT_Q: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+fn recent_q_path() -> std::path::PathBuf {
+    crate::soloist::data_dir().join("recent_searches.json")
+}
+
+/// Recent search texts, newest first (loaded once from disk).
+pub(crate) fn recent_searches() -> Vec<String> {
+    let mut g = RECENT_Q.lock().unwrap();
+    g.get_or_insert_with(|| {
+        std::fs::read_to_string(recent_q_path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+            .unwrap_or_default()
+    })
+    .clone()
+}
+
+fn save_recent(v: &[String]) {
+    *RECENT_Q.lock().unwrap() = Some(v.to_vec());
+    let _ = std::fs::write(recent_q_path(), serde_json::to_string(v).unwrap_or_default());
+}
+
+/// Remember a search (Enter or a played result). Links are not kept.
+pub(crate) fn remember_search(q: &str) {
+    let q = q.trim();
+    if q.chars().count() < 2 || q.contains("://") {
+        return;
+    }
+    let mut v = recent_searches();
+    v.retain(|x| !x.eq_ignore_ascii_case(q));
+    v.insert(0, q.to_string());
+    v.truncate(12);
+    save_recent(&v);
+}
+
+fn forget_search(q: &str) {
+    let mut v = recent_searches();
+    v.retain(|x| x != q);
+    save_recent(&v);
+}
+
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(26.0);
     ui.label(egui::RichText::new(text).font(f_serif(27.0)).color(WHITE));
@@ -1293,6 +1337,7 @@ impl App {
             self.yt_search_typed(yt_link);
         }
         if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            remember_search(&self.search_text);
             if !yt_link {
                 self.search_due = Some(Instant::now());
             }
@@ -1330,6 +1375,14 @@ impl App {
             self.yt_search_section(ui, current);
             return;
         }
+        if qt.is_empty() {
+            let recent = store.recent.clone();
+            let liked_s: std::collections::HashSet<String> = recent.iter().filter(|t| store.liked_set.contains(&t.uri)).map(|t| t.uri.clone()).collect();
+            let pls = store.playlists.clone();
+            drop(store);
+            self.search_home(ui, &recent, &liked_s, &pls, current);
+            return;
+        }
         let Some((q, res)) = store.search.clone() else {
             drop(store);
             ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));
@@ -1351,6 +1404,7 @@ impl App {
                     }
                 }
                 if let Some(i) = play {
+                    remember_search(&q);
                     self.play_row(&res.tracks, i, None);
                 }
             }
@@ -1370,6 +1424,74 @@ impl App {
             }
             if res.tracks.is_empty() && res.artists.is_empty() && res.albums.is_empty() && res.playlists.is_empty() {
                 ui.label(egui::RichText::new(format!("“{q}” için sonuç yok")).font(f_reg(15.0)).color(dim()));
+            }
+            ui.add_space(30.0);
+        });
+    }
+    /// Empty search box: recent searches as chips, then recently played songs.
+    fn search_home(&mut self, ui: &mut egui::Ui, recent: &[TrackRow], liked: &std::collections::HashSet<String>, pls: &[Card], current: &str) {
+        self.api.refresh_recent();
+        egui::ScrollArea::vertical().id_salt("search-home").auto_shrink([false, false]).show(ui, |ui| {
+            let qs = recent_searches();
+            if !qs.is_empty() {
+                section(ui, "Son aramalar");
+                let mut pick = None;
+                let mut drop_q = None;
+                let maxw = ui.available_width();
+                let (mut x, mut y) = (0.0f32, 0.0f32);
+                let origin = ui.cursor().min;
+                let mut bottom = 0.0f32;
+                for (i, q) in qs.iter().enumerate() {
+                    let g = wrapped(ui, q, f_reg(14.0), WHITE, 260.0, 1);
+                    let w = g.size().x + 24.0 + 26.0;
+                    if x > 0.0 && x + w > maxw {
+                        x = 0.0;
+                        y += 44.0;
+                    }
+                    let r = Rect::from_min_size(origin + Vec2::new(x, y), Vec2::new(w, 36.0));
+                    let xr = Rect::from_center_size(Pos2::new(r.right() - 18.0, r.center().y), Vec2::splat(22.0));
+                    let resp = ui.interact(r, ui.make_persistent_id(("rq", i)), Sense::click());
+                    let xresp = ui.interact(xr, ui.make_persistent_id(("rq-x", i)), Sense::click());
+                    let hov = resp.hovered() || xresp.hovered();
+                    ui.painter().rect_filled(r, 18.0, Color32::from_white_alpha(if hov { 34 } else { 22 }));
+                    ui.painter().galley(Pos2::new(r.left() + 14.0, r.center().y - g.size().y / 2.0), g, WHITE);
+                    ui.painter().text(xr.center(), Align2::CENTER_CENTER, crate::extras::I_CLOSE, f_icon(8.0), if xresp.hovered() { WHITE } else { faint() });
+                    if xresp.clicked() {
+                        drop_q = Some(q.clone());
+                    } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        pick = Some(q.clone());
+                    }
+                    x += w + 8.0;
+                    bottom = r.bottom();
+                }
+                ui.allocate_space(Vec2::new(maxw, (bottom - origin.y).max(0.0)));
+                if let Some(q) = drop_q {
+                    forget_search(&q);
+                }
+                if let Some(q) = pick {
+                    remember_search(&q);
+                    self.search_text = q;
+                    self.search_due = Some(Instant::now());
+                    // repeated searches come from the YouTube cache (no quota)
+                    self.yt_search_typed(true);
+                }
+            }
+            if !recent.is_empty() {
+                section(ui, "Son dinlenenler");
+                let rc = RowCtx { liked, playlists: pls, from_pl: None, reorder: false };
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let rows: Vec<TrackRow> = recent.iter().take(20).cloned().collect();
+                let mut play = None;
+                for (i, t) in rows.iter().enumerate() {
+                    if let RowEv::Play = self.track_row(ui, i, t, current, &rc) {
+                        play = Some(i);
+                    }
+                }
+                if let Some(i) = play {
+                    self.play_row(&rows, i, None);
+                }
+            } else if qs.is_empty() {
+                ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));
             }
             ui.add_space(30.0);
         });
