@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const UA: &str = "Mood/0.6 (desktop)";
+const UA: &str = "Mood/0.7 (desktop)";
 const NOT_FOUND_TTL_SECS: u64 = 7 * 24 * 3600;
 
 #[derive(Clone, Debug)]

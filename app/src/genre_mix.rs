@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 const LFM_URL: &str = "https://ws.audioscrobbler.com/2.0/";
-const USER_AGENT: &str = "Mood/0.6";
+const USER_AGENT: &str = "Mood/0.7";
 const CACHE_TTL: i64 = 7 * 86400;
 const MIX_LEN: usize = 40;
 const ENDLESS_ADD: usize = 15;
