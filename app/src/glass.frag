@@ -23,7 +23,9 @@ uniform float u_rad[8];
 uniform vec2 u_mouse;
 uniform float u_time;
 uniform int u_mode;
-uniform int u_fixed;       // 1 = pinned theme colour drives the background        // 0 = whole scene, 1 = only the glass boxes (+ shadow) for popups
+uniform int u_fixed;
+uniform float u_art_alpha;   // fades the sharp cover (mini-player switch)
+uniform float u_glass_alpha; // fades the glass shapes       // 1 = pinned theme colour drives the background        // 0 = whole scene, 1 = only the glass boxes (+ shadow) for popups
 
 const float REFR = 22.0;   // rim displacement (points)
 const float BEZEL = 20.0;  // rim width (points)
@@ -100,7 +102,7 @@ vec3 content(vec2 p, float lod) {
         if (d < 1.0) {
             vec2 uv = (p - u_art.xy) / u_art.zw;
             vec3 a = textureLod(u_cover, uv, lod).rgb;
-            c = mix(c, a, smoothstep(1.0, -1.0, d));
+            c = mix(c, a, smoothstep(1.0, -1.0, d) * u_art_alpha);
         }
     }
     return c;
@@ -156,5 +158,5 @@ void main() {
     float glow = exp(-md * md / (2.0 * pow(120.0 * u_scale, 2.0))) * 0.10 * step(scene(u_mouse), 0.0);
 
     vec3 col = g + vec3(spec + fres + glow);
-    frag = vec4(mix(outside, col, smoothstep(1.2, -1.2, d)), 1.0);
+    frag = vec4(mix(outside, col, smoothstep(1.2, -1.2, d) * u_glass_alpha), 1.0);
 }

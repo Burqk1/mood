@@ -115,6 +115,8 @@ pub fn glass_under(ui: &egui::Ui, r: Rect, rad: f32) {
     f.boxes = vec![[r.center().x, r.center().y, r.width() / 2.0, r.height() / 2.0]];
     f.rads = vec![rad];
     f.glass_only = true;
+    f.art_alpha = 1.0;
+    f.glass_alpha = 1.0;
     let gl = c.gl.clone();
     let screen = c.screen;
     let cb = egui_glow::CallbackFn::new(move |info, painter| {
@@ -1697,6 +1699,8 @@ impl eframe::App for App {
             time: self.t0.elapsed().as_secs_f32(),
             glass_only: false,
             fixed_tint: self.settings.accent.is_some(),
+            art_alpha: mini_alpha,
+            glass_alpha: mini_alpha,
         };
         *GLASS.lock().unwrap() = Some(GlassCtx { gl: self.gl.clone(), frame: frame.clone(), screen: rect });
         let gl = self.gl.clone();
