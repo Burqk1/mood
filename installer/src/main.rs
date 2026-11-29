@@ -38,7 +38,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// The app itself, embedded at build time (see build.rs / MUZIK_EXE).
 static APP_EXE: &[u8] = include_bytes!(env!("MUZIK_EXE_PATH"));
 
-const APP_VERSION: &str = "0.7.0";
+const APP_VERSION: &str = "0.7.1";
 const TITLE: &str = "Mood Kurulum";
 const UNINST_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Mood";
 /// the app was called "Müzik" before 0.6: its install is replaced
