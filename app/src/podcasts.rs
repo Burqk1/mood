@@ -463,7 +463,7 @@ impl Podcasts {
                         continue;
                     }
                     let resp = ui.interact(r, ui.make_persistent_id(("pod-card", &c.id)), Sense::click());
-                    let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("pod-card-lift", &c.id)), resp.hovered(), 0.18);
+                    let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("pod-card-lift", &c.id)), resp.contains_pointer(), 0.18);
                     let art = Rect::from_min_size(r.min - Vec2::new(0.0, 4.0 * lift), Vec2::splat(cw));
                     if lift > 0.01 {
                         tinted_shadow(ui.painter(), art, 12.0, accent, 0.35 * lift);
@@ -475,7 +475,7 @@ impl Podcasts {
                     let g = wrapped(ui, &c.publisher, f_reg(13.0), dim(), cw, 1);
                     ui.painter().galley(Pos2::new(r.left(), base.bottom() + 32.0), g, WHITE);
                     let mut played = false;
-                    if resp.hovered() {
+                    if resp.contains_pointer() {
                         let pc = base.right_bottom() - Vec2::new(30.0, 30.0);
                         if play_btn(ui, &format!("pod-p-{}", c.id), pc, 22.0, accent, false) {
                             played = true;
@@ -608,7 +608,7 @@ fn episode_row(ui: &mut egui::Ui, e: &Episode, current: &str, accent: Color32, i
         return None;
     }
     let playing = !current.is_empty() && e.uri == current;
-    let hovered = resp.hovered();
+    let hovered = resp.contains_pointer();
     if hovered || playing {
         ui.painter().rect_filled(r.shrink2(Vec2::new(0.0, 4.0)), 12.0, Color32::from_white_alpha(if hovered { 18 } else { 10 }));
     }

@@ -1013,7 +1013,10 @@ impl Mixes {
                     continue;
                 }
                 let resp = ui.interact(r, ui.make_persistent_id(("mix-card", i)), Sense::click());
-                let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("mix-lift", i)), resp.hovered(), 0.18);
+                // pointer-in-rect, not hovered(): the play button on top takes the hover,
+                // which would drop the lift, hide the button and flicker back and forth
+                let over = resp.contains_pointer();
+                let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("mix-lift", i)), over, 0.18);
                 let art = Rect::from_min_size(r.min - Vec2::new(0.0, 4.0 * lift), Vec2::splat(cw));
                 let hue = kind.hue(accent);
                 tinted_shadow(ui.painter(), art, 9.0, hue, 0.5 + 0.5 * lift);
@@ -1060,7 +1063,7 @@ impl Mixes {
                 let g2 = wrapped(ui, &sub, f_reg(13.0), dim(), cw, 1);
                 ui.painter().galley(Pos2::new(r.left(), base.bottom() + 38.0), g2, dim());
                 let mut played = false;
-                if resp.hovered() || lift > 0.5 {
+                if over {
                     let pc = art.right_bottom() - Vec2::new(30.0, 30.0);
                     if play_btn(ui, &format!("mix-p{i}"), pc, 22.0, hue, false) {
                         played = true;

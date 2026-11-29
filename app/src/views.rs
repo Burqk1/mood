@@ -754,7 +754,7 @@ impl App {
             }
             let resp = ui.interact(r, ui.make_persistent_id((salt, i)), Sense::click());
             let round = c.kind == Kind::Artist;
-            let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id((salt, i, "lift")), resp.hovered(), 0.18);
+            let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id((salt, i, "lift")), resp.contains_pointer(), 0.18);
             let art = Rect::from_min_size(r.min - Vec2::new(0.0, 4.0 * lift), Vec2::splat(cw));
             let radius = if round { cw / 2.0 } else { 8.0 };
             if c.id == "__liked" {
@@ -773,7 +773,7 @@ impl App {
             card_menu(&resp, c, uid, salt.starts_with("lib"), &own, self.settings.pinned.contains(&c.id), &mut menu_acts);
             self.acts.extend(menu_acts);
             let mut played = false;
-            if resp.hovered() {
+            if resp.contains_pointer() {
                 let pc = art.right_bottom() - Vec2::new(30.0, 30.0);
                 if play_btn(ui, &format!("{salt}-p{i}"), pc, 22.0, accent, false) {
                     played = true;
@@ -910,8 +910,8 @@ impl App {
             for (i, c) in tiles.iter().enumerate() {
                 let r = Rect::from_min_size(grid.min + Vec2::new((i % cols) as f32 * (tw + gap), (i / cols) as f32 * (64.0 + gap)), Vec2::new(tw, 64.0));
                 let resp = ui.interact(r, ui.make_persistent_id(("tile", i)), Sense::click());
-                ui.painter().rect_filled(r, 8.0, Color32::from_white_alpha(if resp.hovered() { 26 } else { 12 }));
-                ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(1.0, Color32::from_white_alpha(if resp.hovered() { 40 } else { 18 })), egui::StrokeKind::Inside);
+                ui.painter().rect_filled(r, 8.0, Color32::from_white_alpha(if resp.contains_pointer() { 26 } else { 12 }));
+                ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(1.0, Color32::from_white_alpha(if resp.contains_pointer() { 40 } else { 18 })), egui::StrokeKind::Inside);
                 let art = Rect::from_min_size(r.min, Vec2::splat(64.0));
                 if c.id == "__liked" {
                     self.liked_art(ui, art, 8.0);
@@ -927,7 +927,7 @@ impl App {
                 card_menu(&resp, c, &uid, true, &own, self.settings.pinned.contains(&c.id), &mut menu_acts);
                 self.acts.extend(menu_acts);
                 let mut played = false;
-                if resp.hovered() && play_btn(ui, &format!("tile-p{i}"), Pos2::new(r.right() - 30.0, r.center().y), 18.0, accent, false) {
+                if resp.contains_pointer() && play_btn(ui, &format!("tile-p{i}"), Pos2::new(r.right() - 30.0, r.center().y), 18.0, accent, false) {
                     played = true;
                     let ctx = if c.id == "__liked" { format!("spotify:user:{uid}:collection") } else { c.uri.clone() };
                     self.acts.push(Act::PlayCtx(ctx, None));
@@ -955,7 +955,7 @@ impl App {
                     let r = Rect::from_min_size(row.min + Vec2::new(i as f32 * (cw + gap), 8.0), Vec2::new(cw, cw + 60.0));
                     let resp = ui.interact(r, ui.make_persistent_id(("recent", i)), Sense::click());
                     // same hover as the other cards: the cover lifts with a tinted shadow
-                    let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("recent-lift", i)), resp.hovered(), 0.18);
+                    let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("recent-lift", i)), resp.contains_pointer(), 0.18);
                     let art = Rect::from_min_size(r.min - Vec2::new(0.0, 4.0 * lift), Vec2::splat(cw));
                     let url = if t.image_large.is_empty() { t.image.clone() } else { t.image_large.clone() };
                     self.img_lift(ui, &url, art, 8.0, 0.35 + 0.65 * lift);
