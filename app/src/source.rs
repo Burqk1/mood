@@ -29,7 +29,7 @@ pub enum Quality {
 }
 
 /// One track, whatever it comes from.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Track {
     pub id: TrackId,
     pub title: String,
