@@ -253,10 +253,10 @@ impl App {
                 if pill_btn(ui, "np-lyr", lr, I_EXPAND, "Sözler", None) {
                     self.lyrics_full = true;
                 }
-                if let Some((an, aid)) = row.artists.first().cloned().filter(|a| !a.1.is_empty()) {
+                if row.artists.first().is_some_and(|a| !a.1.is_empty()) {
                     let mr = Rect::from_min_size(Pos2::new(lr.right() + 10.0, y + 30.0), Vec2::new(120.0, 36.0));
                     if pill_btn(ui, "np-mix", mr, I_SHUFFLE, "Karışım", None) {
-                        self.acts.push(Act::ArtistMix(aid, an));
+                        self.acts.push(Act::Pop(menus::Pop::Mix(mr.left_bottom(), crate::genre_mix::Seed::from_row(&row))));
                     }
                 }
                 if self.levels.active {

@@ -164,6 +164,11 @@ impl LastFm {
         self.enabled.load(Ordering::Relaxed)
     }
 
+    /// The user's own API key (read-only endpoints need nothing else).
+    pub fn api_key(&self) -> Option<String> {
+        self.shared.lock().ok().map(|s| s.creds.key.clone()).filter(|k| !k.trim().is_empty())
+    }
+
     /// Call every frame / player tick. O(1).
     pub fn update(&self, uri: &str, title: &str, artists: &str, album: &str, dur_ms: f64, playing: bool, pos_ms: f64) {
         let Ok(mut p) = self.play.lock() else { return };

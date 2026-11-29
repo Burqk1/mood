@@ -1189,7 +1189,7 @@ impl App {
         if kind == Kind::Artist {
             let mr = Rect::from_min_size(Pos2::new(ex.x + 160.0, ex.y - 22.0), Vec2::new(132.0, 44.0));
             if pill_btn(ui, &format!("mix-{id}"), mr, I_SHUFFLE, "Karışım", None) {
-                self.acts.push(Act::ArtistMix(id.to_string(), page.title.clone()));
+                self.acts.push(Act::Pop(menus::Pop::Mix(mr.left_bottom(), crate::genre_mix::Seed::artist(id, &page.title))));
             }
         }
         let from_pl = owned.then_some(id);
