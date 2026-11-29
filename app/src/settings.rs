@@ -57,7 +57,7 @@ impl std::fmt::Debug for Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, xfade: 6.0, accent: None, profiles: Vec::new(), pinned: Vec::new(), youtube_enabled: false, youtube_key: String::new(), yt_video_large: false }
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, xfade: 6.0, accent: None, profiles: Vec::new(), pinned: Vec::new(), youtube_enabled: false, youtube_key: String::new(), yt_video_large: true }
     }
 }
 
