@@ -19,18 +19,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const YT_NEEDS_VISIBLE: &str = "YouTube parçası için oynatıcı görünür olmalı";
+pub const FOUND_ON_SPOTIFY: &str = "Spotify'da bulundu, oradan çalıyor";
+/// Longest a video waits for its Spotify lookup before it plays anyway.
+const LOOKUP_WAIT: Duration = Duration::from_secs(4);
 
 /// Public watch link; used as the display uri of a YouTube track.
 /// Seed for "similar songs" from a video: "Artist - Title" titles give both;
 /// otherwise the channel (without " - Topic") stands in for the artist.
 pub fn yt_seed(t: &Track) -> crate::genre_mix::Seed {
-    let chan = t.artists.first().map(|a| a.0.trim_end_matches(" - Topic").to_string()).unwrap_or_default();
-    let (artist, title) = match t.title.split_once(" - ") {
-        Some((a, b)) if !a.trim().is_empty() && !b.trim().is_empty() => (a.trim().to_string(), b.trim().to_string()),
-        _ => (chan, t.title.clone()),
-    };
-    // drop "(Official Video)", "[Lyrics]" and the like
-    let title = title.split(['(', '[', '|']).next().unwrap_or(&title).trim().to_string();
+    let (artist, title) = crate::youtube::artist_title(&t.title, t.artists.first().map_or("", |a| a.0.as_str()));
     crate::genre_mix::Seed { uri: String::new(), name: title, artists: vec![artist], artist_id: String::new() }
 }
 
@@ -165,12 +162,23 @@ pub struct YtDrive {
     fading: bool,
     vol_sent: Option<u8>,
     paused_soloist: bool,
-    /// the rect reserved for the player this frame (None = not on screen)
+    /// the rect Now Playing / the mini player reserved this frame
     pub slot: Option<Rect>,
+    /// the floating player's video rect this frame (a page is shown)
+    pip: Option<Rect>,
     pub search: Arc<Mutex<YtSearch>>,
     pub search_due: Option<Instant>,
     pub searched: String,
     pub fallback: Arc<Mutex<Fallback>>,
+    /// "Mümkünse Spotify'dan çal": video id being looked up on Spotify (the
+    /// load waits; no WebView yet)
+    checking: Option<(String, Instant)>,
+    /// lookup answer: (video id, Spotify track if confidently the same song)
+    lookup: Arc<Mutex<Option<(String, Option<webapi::TrackRow>)>>>,
+    /// videos the user wants as videos (fallback offer, "Videoyu aç")
+    force_video: std::collections::HashSet<String>,
+    /// a video now playing as its Spotify track: (Spotify uri, video, since)
+    swapped: Option<(String, Track, Instant)>,
 }
 
 impl Default for YtDrive {
@@ -189,6 +197,7 @@ impl Default for YtDrive {
             vol_sent: None,
             paused_soloist: false,
             slot: None,
+            pip: None,
             continued: String::new(),
             recorded: String::new(),
             pip_closed: false,
@@ -196,7 +205,39 @@ impl Default for YtDrive {
             search_due: None,
             searched: String::new(),
             fallback: Arc::default(),
+            checking: None,
+            lookup: Arc::default(),
+            force_video: Default::default(),
+            swapped: None,
         }
+    }
+}
+
+/// Where the YouTube player goes this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// the rect Now Playing / the mini player reserved
+    Main,
+    /// the floating player (bottom right, above the bar)
+    Pip,
+    /// paused + hidden
+    Hidden,
+}
+
+/// The one rule for placing the player. `main`: Now Playing or the mini
+/// player reserved a rect this frame; `pip_ok`: the floating player was
+/// laid out (no main rect, not the mini player, not closed with ×);
+/// `shown`: the window is on screen (not minimized, not in the tray);
+/// `covered`: a dialog/palette/menu would be drawn over it.
+pub fn place(alive: bool, main: bool, pip_ok: bool, shown: bool, covered: bool) -> Place {
+    if !alive || !shown || covered {
+        Place::Hidden
+    } else if main {
+        Place::Main
+    } else if pip_ok {
+        Place::Pip
+    } else {
+        Place::Hidden
     }
 }
 
@@ -237,6 +278,33 @@ pub fn yt_badge(ui: &egui::Ui, left_center: Pos2, size: f32) -> f32 {
     r.width()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_placement() {
+        // Now Playing / mini player first
+        assert_eq!(place(true, true, false, true, false), Place::Main);
+        // Now Playing collapsed: the floating player takes over, no pause
+        assert_eq!(place(true, false, true, true, false), Place::Pip);
+        // × closed it (no floating rect): paused + hidden
+        assert_eq!(place(true, false, false, true, false), Place::Hidden);
+        // minimized / tray, or a dialog over it: paused + hidden
+        assert_eq!(place(true, true, true, false, false), Place::Hidden);
+        assert_eq!(place(true, false, true, true, true), Place::Hidden);
+        // no WebView: nothing to place
+        assert_eq!(place(false, true, true, true, false), Place::Hidden);
+    }
+
+    #[test]
+    fn seed_from_video_title() {
+        let t = crate::youtube::YtVideo { id: "F05Vugxb_c0".into(), title: "Serdar Ortaç - MESAFE (Official Video)".into(), channel: "Poll Production".into(), ..Default::default() }.to_track();
+        let s = yt_seed(&t);
+        assert_eq!((s.name.as_str(), s.artists[0].as_str()), ("MESAFE", "Serdar Ortaç"));
+    }
+}
+
 /// Centre square of a 16:9 thumbnail (uv).
 const SQUARE_UV: Rect = Rect { min: Pos2 { x: 0.21875, y: 0.0 }, max: Pos2 { x: 0.78125, y: 1.0 } };
 
@@ -254,10 +322,12 @@ impl App {
         }
     }
 
-    /// Will the player be on screen this frame (Now Playing or mini, window shown)?
-    fn yt_will_show(&self, ctx: &egui::Context) -> bool {
+    /// Can the player be on screen this frame (Now Playing, the mini player
+    /// or the floating player; window shown; no dialog over it)?
+    fn yt_can_show(&self, ctx: &egui::Context) -> bool {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        (self.view == View::Now || self.mini || !self.ytd.pip_closed) && !minimized && tray::window_shown()
+        let covered = self.dialog.is_some() || self.palette.open;
+        (self.view == View::Now || self.mini || !self.ytd.pip_closed) && !minimized && !covered && tray::window_shown()
     }
 
     fn yt_plan(&self) -> dj_plan::TransitionPlan {
@@ -297,24 +367,133 @@ impl App {
         s.is_active = true;
         s.error.clear();
         s.note.clear();
+        if let Some((sh, rep)) = self.router.modes() {
+            s.shuffle = sh;
+            s.repeat = rep;
+        }
         s
+    }
+
+    /// The state the UI shows: the YouTube track while one is current; for a
+    /// mixed list Mood's own shuffle/repeat (Soloist only sees its group).
+    /// None = show Soloist's state as it is (Spotify-only: no copy).
+    pub(crate) fn display_state(&self, real: &soloist::State, yt: Option<&Arc<Track>>) -> Option<soloist::State> {
+        if let Some(t) = yt {
+            return Some(self.yt_display(real, t));
+        }
+        let (sh, rep) = self.router.modes().filter(|(sh, rep)| *sh != real.shuffle || *rep != real.repeat)?;
+        let mut s = real.clone();
+        s.shuffle = sh;
+        s.repeat = rep;
+        Some(s)
+    }
+
+    /// What stats and Last.fm record for a video: the song's artist and
+    /// title parsed from it (not the raw upload title / channel).
+    pub(crate) fn yt_listen(disp: &soloist::State, t: &Track) -> soloist::State {
+        let mut s = disp.clone();
+        let seed = yt_seed(t);
+        if let Some(tr) = s.track.as_mut() {
+            tr.name = seed.name;
+            tr.artists = seed.artists.join(", ");
+            tr.album.clear();
+        }
+        s
+    }
+
+    // ------------------------------------------------------------ prefer Spotify
+
+    /// Should this video be looked up on Spotify before it plays?
+    fn prefer_spotify(&self, t: &Track) -> bool {
+        self.settings.yt_prefer_spotify && !self.ytd.force_video.contains(&t.id.id) && self.router.yt_from_list() && self.api.store.lock().unwrap().logged_in
+    }
+
+    /// Play the Spotify match instead of the video (no WebView is made).
+    fn yt_swap(&mut self, video: &Arc<Track>, row: webapi::TrackRow) -> bool {
+        let sp = Track::from(&row);
+        if !self.router.swap_to_spotify(&video.id.id, sp) {
+            return false;
+        }
+        self.ytd.pending = None;
+        self.ytd.checking = None;
+        self.ytd.reset(0);
+        if self.yt.alive() {
+            self.yt.pause();
+        }
+        // (views ask for a lone Spotify song's continuation; this one came as a video)
+        if self.router.remaining() == 0 {
+            self.genre.continue_after(crate::genre_mix::Seed::from_row(&row), self.lastfm.api_key(), self.router.clone());
+        }
+        self.ytd.swapped = Some((row.uri.clone(), (**video).clone(), Instant::now()));
+        true
+    }
+
+    /// Look the video up on Spotify in the background (answer in `lookup`).
+    fn yt_lookup(&mut self, video: &Arc<Track>) {
+        let id = video.id.id.clone();
+        self.ytd.checking = Some((id.clone(), Instant::now()));
+        let (api, slot, ctx, v) = (self.api.clone(), self.ytd.lookup.clone(), self.ctx.clone(), (**video).clone());
+        std::thread::spawn(move || {
+            let found = match crate::yt_prefer::search(&api, &v) {
+                Ok(f) => {
+                    crate::yt_prefer::remember(&id, f.clone());
+                    f
+                }
+                // trouble: the video plays, nothing is remembered
+                Err(_) => None,
+            };
+            *slot.lock().unwrap() = Some((id, found));
+            ctx.request_repaint();
+        });
+    }
+
+    /// "Videoyu aç": back to the video of a song that plays from Spotify.
+    fn yt_open_video(&mut self) {
+        let Some((uri, video, _)) = self.ytd.swapped.take() else { return };
+        self.ytd.force_video.insert(video.id.id.clone());
+        if !self.router.swap_to_video(&uri, video) {
+            self.api.toast("Bu şarkı artık çalmıyor".into());
+        }
+    }
+
+    /// The "Spotify'da bulundu, oradan çalıyor · Videoyu aç" card.
+    fn draw_swapped(&mut self, ui: &egui::Ui, screen: Rect, bar: Rect) {
+        let Some((_, _, at)) = &self.ytd.swapped else { return };
+        const LIFE: f32 = 10.0;
+        let e = at.elapsed().as_secs_f32();
+        if e > LIFE {
+            self.ytd.swapped = None;
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        ctx.request_repaint_after(Duration::from_millis(500));
+        let g = wrapped(ui, FOUND_ON_SPOTIFY, f_semi(13.5), WHITE, 380.0, 1);
+        let size = Vec2::new(g.size().x + 44.0 + 196.0, 52.0);
+        let base_y = if self.mini { screen.bottom() - 70.0 } else { bar.top() - 44.0 - size.y / 2.0 };
+        let mut r = Rect::from_center_size(Pos2::new(screen.center().x, base_y), size);
+        if self.yt.occludes(r) {
+            r = Rect::from_center_size(Pos2::new(screen.center().x, screen.top() + 60.0 + size.y / 2.0), size);
+        }
+        let (mut open, mut close) = (false, false);
+        egui::Area::new(egui::Id::new("yt-swapped")).order(egui::Order::Foreground).fixed_pos(r.min).interactable(true).show(&ctx, |ui| {
+            ui.set_min_size(r.size());
+            glass_under(ui, r, 20.0);
+            ui.painter().galley(Pos2::new(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, WHITE);
+            let pr = Rect::from_min_size(Pos2::new(r.right() - 186.0, r.center().y - 17.0), Vec2::new(124.0, 34.0));
+            let cr = Rect::from_center_size(Pos2::new(r.right() - 32.0, r.center().y), Vec2::splat(30.0));
+            open = pill_btn(ui, "yt-swapped-open", pr, I_PLAY, "Videoyu aç", None);
+            close = icon_btn(ui, "yt-swapped-close", cr.center(), 14.0, extras::I_CLOSE, 10.0, dim());
+        });
+        if open {
+            self.yt_open_video();
+        } else if close {
+            self.ytd.swapped = None;
+        }
     }
 
     /// Once per frame, before drawing: player events, router commands,
     /// queued loads, stops and the volume.
     pub(crate) fn yt_frame(&mut self, ctx: &egui::Context, frame: &eframe::Frame, real: &soloist::State) {
-        // Spotify keeps its own history; YouTube plays go to Mood's
-        if let Some(t) = self.yt_now() {
-            if self.ytd.recorded != t.id.id {
-                self.ytd.recorded = t.id.id.clone();
-                crate::history::record(&t);
-            }
-            // a lone video: keep the music going with similar songs afterwards
-            if self.ytd.continued != t.id.id && self.router.remaining() == 0 {
-                self.ytd.continued = t.id.id.clone();
-                self.genre.continue_after(yt_seed(&t), self.lastfm.api_key(), self.router.clone());
-            }
-        }
         if self.yt.alive() {
             for ev in self.yt.poll() {
                 self.yt_event(ev);
@@ -324,11 +503,33 @@ impl App {
             match c {
                 YtCmd::Load { track, auto, reveal } => {
                     self.ytd.stopping = None;
+                    self.ytd.checking = None;
+                    self.ytd.swapped = None;
+                    // "Mümkünse Spotify'dan çal": a known match plays on Spotify at once
+                    let mut look = false;
+                    if self.prefer_spotify(&track) {
+                        match crate::yt_prefer::known(&track.id.id) {
+                            crate::yt_prefer::Known::Spotify(row) => {
+                                if self.yt_swap(&track, row) {
+                                    continue;
+                                }
+                            }
+                            crate::yt_prefer::Known::Video => {}
+                            crate::yt_prefer::Known::Unknown => look = true,
+                        }
+                    }
                     if reveal && !self.mini && self.view != View::Now {
                         self.go(View::Now);
                     }
                     self.ytd.reset(track.duration_ms);
                     self.ytd.paused_soloist = false;
+                    if look {
+                        // the previous video (if any) must not go on meanwhile
+                        if self.yt.alive() {
+                            self.yt.pause();
+                        }
+                        self.yt_lookup(&track);
+                    }
                     self.ytd.pending = Some((track, auto, Instant::now()));
                 }
                 YtCmd::Stop { fade } => self.yt_stop(fade),
@@ -348,10 +549,32 @@ impl App {
                 ctx.request_repaint_after(t - now);
             }
         }
-        if let Some((track, auto, since)) = self.ytd.pending.clone() {
+        if let Some((id, since)) = self.ytd.checking.clone() {
+            let answer = self.ytd.lookup.lock().unwrap().take_if(|(v, _)| *v == id);
+            match answer {
+                Some((_, Some(row))) => {
+                    self.ytd.checking = None;
+                    let track = self.ytd.pending.as_ref().filter(|p| p.0.id.id == id).map(|p| p.0.clone());
+                    if let Some(t) = track {
+                        self.yt_swap(&t, row);
+                    }
+                }
+                // no match (or lookup trouble / too slow): the video plays
+                Some((_, None)) => self.ytd.checking = None,
+                None if since.elapsed() > LOOKUP_WAIT => self.ytd.checking = None,
+                None => ctx.request_repaint_after(Duration::from_millis(80)),
+            }
+            if self.ytd.checking.is_none() {
+                // (the wait for Soloist to stop starts now)
+                if let Some(p) = self.ytd.pending.as_mut() {
+                    p.2 = Instant::now();
+                }
+            }
+        }
+        if let Some((track, auto, since)) = self.ytd.pending.clone().filter(|_| self.ytd.checking.is_none()) {
             // "playing" on another device is not heard here
             let busy = real.playing() && real.is_active;
-            match yt_start_mode(auto, self.yt_will_show(ctx), busy, since.elapsed()) {
+            match yt_start_mode(auto, self.yt_can_show(ctx), busy, since.elapsed()) {
                 YtStart::Wait => {
                     if !self.ytd.paused_soloist && since.elapsed() > Duration::from_millis(800) {
                         self.ytd.paused_soloist = true;
@@ -385,6 +608,17 @@ impl App {
         let r = if play { self.yt.load(ctx, frame, &t.id.id, 0, start_vol) } else { self.yt.cue(ctx, frame, &t.id.id, 0, start_vol) };
         match r {
             Ok(()) => {
+                // Spotify keeps its own history; videos go to Mood's (only
+                // once one really opens: a Spotify match replaces it before)
+                if self.ytd.recorded != t.id.id {
+                    self.ytd.recorded = t.id.id.clone();
+                    crate::history::record(t);
+                }
+                // a lone video: keep the music going with similar songs afterwards
+                if self.ytd.continued != t.id.id && self.router.remaining() == 0 {
+                    self.ytd.continued = t.id.id.clone();
+                    self.genre.continue_after(yt_seed(t), self.lastfm.api_key(), self.router.clone());
+                }
                 self.ytd.fade_in = rise;
                 self.ytd.vol_sent = Some(start_vol);
                 self.ytd.state = PlayerState::Buffering;
@@ -410,7 +644,8 @@ impl App {
                 if dur_ms > 0 {
                     self.ytd.dur_ms = dur_ms;
                 }
-                if self.ytd.state == PlayerState::Playing && !self.ytd.advanced {
+                // (repeat-one: no end fade, the video loops on Ended)
+                if self.ytd.state == PlayerState::Playing && !self.ytd.advanced && !self.router.repeat_one() {
                     match yt_tick(&self.yt_plan(), pos_ms as f64, self.ytd.faded) {
                         YtTick::FadeOut(ms) => {
                             self.ytd.faded = true;
@@ -438,8 +673,14 @@ impl App {
                     }
                 }
                 if s == PlayerState::Ended && !self.ytd.advanced {
-                    self.ytd.advanced = true;
-                    self.router.yt_next(false);
+                    if self.router.repeat_one() {
+                        // repeat-one: the same video again
+                        self.yt_seek(0.0);
+                        self.yt.play();
+                    } else {
+                        self.ytd.advanced = true;
+                        self.router.yt_next(false);
+                    }
                 }
             }
             YtEvent::FadeDone(v) => {
@@ -485,29 +726,31 @@ impl App {
 
     /// Play/pause of the YouTube track (transport, Space, media keys, tray).
     pub(crate) fn yt_toggle(&mut self) {
-        // play/pause brings a closed floating player back
-        self.ytd.pip_closed = false;
         let Some(t) = self.yt_now() else { return };
         if self.ytd.pending.is_some() {
             return;
         }
+        let active = matches!(self.yt.state(), PlayerState::Playing | PlayerState::Buffering);
+        if self.yt.alive() && self.yt.video_id() == t.id.id && active {
+            self.yt.pause();
+            return;
+        }
+        // play brings a closed floating player back (it is placed at the end
+        // of this frame, and the video starts the moment it is visible)
+        self.ytd.pip_closed = false;
         if !self.yt.alive() || self.yt.video_id() != t.id.id {
             // ended or freed: load it again (a click)
             self.ytd.reset(t.duration_ms);
             self.ytd.pending = Some((t, false, Instant::now()));
             return;
         }
-        match self.yt.state() {
-            PlayerState::Playing | PlayerState::Buffering => self.yt.pause(),
-            _ => {
-                if self.ytd.faded {
-                    // paused during the end fade: come back at full volume
-                    self.ytd.faded = false;
-                }
-                if !self.yt.play() {
-                    self.api.toast(YT_NEEDS_VISIBLE.into());
-                }
-            }
+        if self.ytd.faded {
+            // paused during the end fade: come back at full volume
+            self.ytd.faded = false;
+        }
+        let ctx = self.ctx.clone();
+        if !self.yt.play() && !self.yt_can_show(&ctx) {
+            self.api.toast(YT_NEEDS_VISIBLE.into());
         }
     }
 
@@ -574,17 +817,20 @@ impl App {
             self.acts.push(Act::Go(View::Now));
         }
         if icon_btn(ui, "yt-pip-close", close_c, 13.0, "\u{E711}", 11.0, dim()) {
+            // × stops the music (it does not come back by itself)
             self.ytd.pip_closed = true;
+            self.yt.pause();
             return;
         }
-        self.ytd.slot = Some(video);
+        self.ytd.pip = Some(video);
     }
 
     /// End of frame: put the player where the view reserved room for it, or
     /// pause + hide it. Popups and dialogs cannot be drawn over it, so it
     /// steps aside (paused) while one would be covered.
     pub(crate) fn yt_place(&mut self, ctx: &egui::Context) {
-        let slot = self.ytd.slot.take();
+        let main = self.ytd.slot.take();
+        let pip = self.ytd.pip.take();
         if !self.yt.alive() {
             return;
         }
@@ -593,13 +839,20 @@ impl App {
             // a click into the player took keyboard focus; a click in Mood gives it back
             self.yt.focus_parent();
         }
-        let covered = |r: Rect| self.dialog.is_some() || self.palette.open || (self.pop.is_some() && self.pop_rect.intersects(r));
-        match slot {
-            Some(r) if !minimized && !covered(r) => {
+        let r = main.or(pip);
+        let covered = r.is_some_and(|r| self.dialog.is_some() || self.palette.open || (self.pop.is_some() && self.pop_rect.intersects(r)));
+        let shown = !minimized && tray::window_shown();
+        let at = match place(true, main.is_some(), pip.is_some(), shown, covered) {
+            Place::Main => main,
+            Place::Pip => pip,
+            Place::Hidden => None,
+        };
+        match at {
+            Some(r) => {
                 self.yt.set_rect(r, ctx.pixels_per_point());
                 self.yt.show();
             }
-            _ => self.yt.pause_and_hide(),
+            None => self.yt.pause_and_hide(),
         }
     }
 
@@ -1053,6 +1306,7 @@ impl App {
 
     /// The "YouTube'da bulundu: … Çal?" card.
     pub(crate) fn draw_yt_offer(&mut self, ui: &egui::Ui, screen: Rect, bar: Rect) {
+        self.draw_swapped(ui, screen, bar);
         let offer = {
             let f = self.ytd.fallback.lock().unwrap();
             match &f.offer {
@@ -1095,6 +1349,8 @@ impl App {
             self.ytd.fallback.lock().unwrap().offer = None;
         }
         if play {
+            // the offer is for a song Spotify cannot play: no Spotify lookup
+            self.ytd.force_video.insert(t.id.id.clone());
             self.router.play(vec![t], 0);
         }
     }

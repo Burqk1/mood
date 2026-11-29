@@ -60,6 +60,16 @@ fn bare(uri: &str, name: &str, artists: &str) -> Track {
     }
 }
 
+/// A YouTube watch link as a video track (metadata from Mood's own history
+/// when it is there).
+fn video_of_link(uri: &str) -> Option<Track> {
+    let id = crate::youtube::id_from_link(uri)?;
+    if let Some(e) = crate::history::entries().into_iter().find(|e| e.track.is(SourceKind::YouTube) && e.track.id.id == id) {
+        return Some(e.track);
+    }
+    Some(Track { id: TrackId { kind: SourceKind::YouTube, id: id.to_string() }, quality: Quality::Unknown, ..bare(uri, "YouTube", "") })
+}
+
 /// Soloist queue entry -> Track, keeping richer metadata we already had
 /// (Soloist sometimes sends undecorated entries).
 fn merged(q: &QueueItem, known: &[Track]) -> Track {
@@ -84,7 +94,15 @@ pub struct Queue {
     /// (uri, name) of the playlist/album; None for ad-hoc lists
     pub context: Option<(String, String)>,
     pub shuffle: bool,
+    /// the user's repeat mode ("off" | "context" | "track"); Mood applies it
+    /// to its own list, Soloist gets [`soloist_repeat`] of it
     pub repeat: String,
+    /// last repeat mode Soloist reported / Mood sent it (a change Soloist
+    /// reports that Mood did not send came from elsewhere, e.g. the phone)
+    seen_repeat: String,
+    sent_repeat: String,
+    /// play order of the Mood-held part before shuffle (to undo it)
+    order: Vec<TrackId>,
     /// uri Soloist reported as current at the last sync
     cur: String,
     /// which engine has the current track
@@ -191,6 +209,51 @@ impl Queue {
         matches!(self.now, Now::YouTube { .. })
     }
 
+    /// Does the list hold anything Soloist does not play (YouTube, …)?
+    /// Then shuffle and repeat are Mood's job; Spotify-only lists keep
+    /// Soloist's own behaviour.
+    pub fn mixed(&self) -> bool {
+        self.is_yt() || self.items.iter().chain(self.next_up.iter()).any(|t| !t.is(SourceKind::Spotify))
+    }
+
+    /// Start of the part of the list Mood holds (Soloist has the group before it).
+    fn mood_from(&self) -> usize {
+        let from = if self.is_yt() { self.index + 1 } else { self.group_end() };
+        from.min(self.items.len())
+    }
+
+    /// Shuffle the Mood-held rest of a mixed list (`seed` drives the order).
+    pub fn shuffle_rest(&mut self, mut seed: u64) {
+        let from = self.mood_from();
+        if self.items.len() - from < 2 {
+            return;
+        }
+        if self.order.is_empty() {
+            self.order = self.items[from..].iter().map(|t| t.id.clone()).collect();
+        }
+        let rest = &mut self.items[from..];
+        // Fisher–Yates with xorshift
+        seed |= 1;
+        for i in (1..rest.len()).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            rest.swap(i, (seed % (i as u64 + 1)) as usize);
+        }
+    }
+
+    /// Undo `shuffle_rest`: the Mood-held rest goes back to its old order
+    /// (tracks added since stay at the end).
+    pub fn unshuffle_rest(&mut self) {
+        let order = std::mem::take(&mut self.order);
+        if order.is_empty() {
+            return;
+        }
+        let from = self.mood_from();
+        let pos = |t: &Track| order.iter().position(|o| *o == t.id).unwrap_or(usize::MAX);
+        self.items[from..].sort_by_key(pos);
+    }
+
     /// The YouTube track playing now (None while Spotify is current).
     pub fn yt_track(&self) -> Option<Arc<Track>> {
         match &self.now {
@@ -213,7 +276,12 @@ impl Queue {
             self.now = Now::Spotify;
             return Some(Start::Resume);
         }
-        self.start_at(self.index + 1)
+        let next = self.start_at(self.index + 1);
+        if next.is_none() && self.repeat == "context" {
+            // repeat the whole list
+            return self.start_at(0);
+        }
+        next
     }
 
     /// "Previous" on a YouTube item of the list: the item before it.
@@ -292,8 +360,14 @@ impl Queue {
             _ => self.context = Some((st.context_uri.clone(), st.context.clone())),
         }
         self.shuffle = st.shuffle;
-        if self.repeat != st.repeat {
-            self.repeat = st.repeat.clone();
+        if self.seen_repeat != st.repeat {
+            self.seen_repeat = st.repeat.clone();
+            // (what Mood sent coming back is not a change; anything else is,
+            // e.g. repeat switched on the phone)
+            if st.repeat != self.sent_repeat {
+                self.repeat = st.repeat.clone();
+                self.sent_repeat = st.repeat.clone();
+            }
         }
         let t = st.track.as_ref()?;
         let cur = t.uri.as_str();
@@ -327,6 +401,12 @@ impl Queue {
         if gend < self.items.len() && at_last && only_auto && (finished || autoplayed) {
             self.cur = cur.to_string();
             return Some(Handover::Run(gend));
+        }
+        // repeat of a mixed list: after its last Spotify group, from the top
+        // (Soloist was told "off" so it does not loop its group alone)
+        if gend == self.items.len() && self.items.len() > 1 && at_last && only_auto && (finished || autoplayed) && self.repeat == "context" && self.mixed() {
+            self.cur = cur.to_string();
+            return Some(Handover::Run(0));
         }
 
         // where are we now?
@@ -419,6 +499,16 @@ pub enum YtStart {
     Cue,
 }
 
+/// Repeat mode for Soloist. In a mixed list Mood repeats the whole list
+/// itself; Soloist looping only its Spotify group would skip the videos.
+pub fn soloist_repeat(mode: &str, mixed: bool) -> &str {
+    if mixed && mode == "context" {
+        "off"
+    } else {
+        mode
+    }
+}
+
 /// Max time a YouTube start waits for Soloist to report "paused".
 pub const SOLOIST_STOP_WAIT: Duration = Duration::from_secs(3);
 
@@ -484,13 +574,25 @@ pub struct Router {
     api: Arc<Api>,
     engine: Engine,
     ctx: Arc<std::sync::OnceLock<eframe::egui::Context>>,
+    /// `Queue::mixed`, readable without the lock (the UI asks every frame)
+    mixed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Router {
     pub fn new(api: Arc<Api>, engine: Engine) -> Router {
         let q = Queue { repeat: "off".into(), ..Default::default() };
         let inner = Inner { q, rev: u64::MAX, pending: None, snap: Arc::default(), yt_cmds: Vec::new(), then: None, yt_since: Instant::now(), dj: None, next_other: None };
-        Router { inner: Arc::new(Mutex::new(inner)), api, engine, ctx: Arc::default() }
+        Router { inner: Arc::new(Mutex::new(inner)), api, engine, ctx: Arc::default(), mixed: Arc::default() }
+    }
+
+    /// Shuffle / repeat as Mood applies them, when the list is mixed
+    /// (None for Spotify-only lists: Soloist's own state is the truth).
+    pub fn modes(&self) -> Option<(bool, String)> {
+        if !self.mixed.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
+        }
+        let g = self.inner.lock().unwrap();
+        Some((g.q.shuffle, g.q.repeat.clone()))
     }
 
     /// The DJ is told about non-Spotify next tracks (it plans the fade out);
@@ -516,6 +618,12 @@ impl Router {
         self.inner.lock().unwrap().q.yt_track()
     }
 
+    /// The current video is an item of the list (not a user-added "Next up"
+    /// item, which waits for the Spotify context to resume after it).
+    pub fn yt_from_list(&self) -> bool {
+        matches!(self.inner.lock().unwrap().q.now, Now::YouTube { user: false, .. })
+    }
+
     /// Commands for App's YouTube player (empty most frames; no allocation then).
     pub fn take_yt_cmds(&self) -> Vec<YtCmd> {
         std::mem::take(&mut self.inner.lock().unwrap().yt_cmds)
@@ -523,6 +631,14 @@ impl Router {
 
     fn refresh(&self, g: &mut Inner) {
         g.snap = Arc::new(g.q.upcoming());
+        let mixed = g.q.mixed();
+        self.mixed.store(mixed, std::sync::atomic::Ordering::Relaxed);
+        // a video joined (or left) a list on repeat: Soloist's mode follows
+        let want = soloist_repeat(&g.q.repeat, mixed).to_string();
+        if !g.q.repeat.is_empty() && !g.q.sent_repeat.is_empty() && want != g.q.sent_repeat {
+            g.q.sent_repeat = want.clone();
+            self.engine.set_repeat(&want);
+        }
         let nx = g.q.next_other();
         let id = nx.as_ref().map(|t| t.id.clone());
         if id != g.next_other {
@@ -644,7 +760,38 @@ impl Router {
     }
 
     pub fn play_uris(&self, uris: Vec<String>, start: usize) {
-        self.play(uris.iter().map(|u| bare(u, "", "")).collect(), start);
+        // (a YouTube watch link, e.g. from the stats page, plays as a video)
+        self.play(uris.iter().map(|u| video_of_link(u).unwrap_or_else(|| bare(u, "", ""))).collect(), start);
+    }
+
+    /// "Mümkünse Spotify'dan çal": the list item `video_id`, current but not
+    /// started yet, is replaced by the same song on Spotify, which plays now.
+    /// False when the video is no longer the current list item.
+    pub fn swap_to_spotify(&self, video_id: &str, sp: Track) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let i = g.q.index;
+        let ok = matches!(&g.q.now, Now::YouTube { track, user: false, .. } if track.id.id == video_id) && g.q.items.get(i).is_some_and(|t| t.id.id == video_id);
+        if !ok {
+            return false;
+        }
+        g.q.items[i] = sp;
+        let s = g.q.start_at(i);
+        self.begin(g, true, s, false, false, false);
+        true
+    }
+
+    /// "Videoyu aç": the current Spotify track `sp_uri` (found for a video)
+    /// is replaced by that video again, which plays now.
+    pub fn swap_to_video(&self, sp_uri: &str, video: Track) -> bool {
+        let mut g = self.inner.lock().unwrap();
+        let i = g.q.index;
+        if g.q.is_yt() || !g.q.items.get(i).is_some_and(|t| t.id.id == sp_uri) {
+            return false;
+        }
+        g.q.items[i] = video;
+        let s = g.q.start_at(i);
+        self.begin(g, false, s, true, false, true);
+        true
     }
 
     /// Play a Spotify context (playlist/album/artist/liked/show). Its tracks
@@ -737,14 +884,39 @@ impl Router {
         self.engine.cmd(if playing { "pause" } else { "play" });
     }
 
+    /// Soloist shuffles the Spotify group it plays; in a mixed list Mood also
+    /// shuffles (or restores) the part it holds itself.
     pub fn set_shuffle(&self, on: bool) {
-        self.inner.lock().unwrap().q.shuffle = on;
+        {
+            let mut g = self.inner.lock().unwrap();
+            g.q.shuffle = on;
+            if g.q.mixed() {
+                if on {
+                    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(7);
+                    g.q.shuffle_rest(seed);
+                } else {
+                    g.q.unshuffle_rest();
+                }
+                self.refresh(&mut g);
+            }
+        }
         self.engine.cmd_with("set_shuffle", serde_json::json!({"enabled": on}));
     }
 
     pub fn set_repeat(&self, mode: &str) {
-        self.inner.lock().unwrap().q.repeat = mode.to_string();
-        self.engine.set_repeat(mode);
+        let send = {
+            let mut g = self.inner.lock().unwrap();
+            g.q.repeat = mode.to_string();
+            let s = soloist_repeat(mode, g.q.mixed()).to_string();
+            g.q.sent_repeat = s.clone();
+            s
+        };
+        self.engine.set_repeat(&send);
+    }
+
+    /// Repeat-one is on (a video loops itself on Ended).
+    pub fn repeat_one(&self) -> bool {
+        self.inner.lock().unwrap().q.repeat == "track"
     }
 
     /// Click on row `qi` of the up-next list.
@@ -1073,6 +1245,78 @@ mod tests {
         q.next_up.push(yt("u"));
         let up = q.upcoming();
         assert_eq!(q.jump(&up, 0), Jump::User(0));
+    }
+
+    #[test]
+    fn shuffle_of_a_mixed_list_moves_only_what_mood_holds() {
+        let ids = |q: &Queue| q.items.iter().map(|t| t.id.id.clone()).collect::<Vec<_>>();
+        // a video plays: everything after it is Mood's
+        let mut q = Queue { items: vec![yt("y0"), sp("a"), yt("y1"), sp("b"), yt("y2"), sp("c")], ..Default::default() };
+        q.start_at(0);
+        assert!(q.mixed());
+        let before = ids(&q);
+        q.shuffle_rest(12345);
+        let after = ids(&q);
+        assert_eq!(after[0], before[0], "the current video stays");
+        let mut a = after[1..].to_vec();
+        let mut b = before[1..].to_vec();
+        assert_ne!(a, b, "the rest is reordered");
+        a.sort();
+        b.sort();
+        assert_eq!(a, b, "nothing lost");
+        q.unshuffle_rest();
+        assert_eq!(ids(&q), before, "shuffle off restores the order");
+        // Spotify plays its group: only what comes after the group moves
+        let mut q = Queue { items: vec![sp("a"), sp("b"), yt("y1"), yt("y2"), yt("y3"), yt("y4")], ..Default::default() };
+        q.start_at(0);
+        q.shuffle_rest(99);
+        assert_eq!(&ids(&q)[..2], ["a", "b"]);
+        // a Spotify-only list is not Mood's to shuffle
+        let q = Queue { items: vec![sp("a"), sp("b")], ..Default::default() };
+        assert!(!q.mixed());
+    }
+
+    #[test]
+    fn repeat_of_a_mixed_list_is_moods() {
+        assert_eq!(soloist_repeat("context", true), "off");
+        assert_eq!(soloist_repeat("context", false), "context");
+        assert_eq!(soloist_repeat("track", true), "track");
+        // the last video of the list: from the top on repeat
+        let mut q = Queue { items: vec![sp("a"), yt("y")], repeat: "context".into(), ..Default::default() };
+        q.start_at(1);
+        assert_eq!(q.yt_next(), Some(Start::Spotify(vec!["a".into()], 0)));
+        assert_eq!(q.index, 0);
+        // a lone video repeats itself
+        let mut q = Queue { items: vec![yt("y")], repeat: "context".into(), ..Default::default() };
+        q.start_at(0);
+        assert!(matches!(q.yt_next(), Some(Start::YouTube(t)) if t.id.id == vid("y")));
+        // off: the end is the end
+        let mut q = Queue { items: vec![sp("a"), yt("y")], repeat: "off".into(), ..Default::default() };
+        q.start_at(1);
+        assert_eq!(q.yt_next(), None);
+        // the last Spotify group of a mixed list ends: back to the first item
+        let mut q = Queue { items: vec![yt("y"), sp("a")], repeat: "context".into(), sent_repeat: "off".into(), seen_repeat: "off".into(), ..Default::default() };
+        q.index = 1;
+        let mut end = st("a", &[]);
+        end.status = "paused".into();
+        end.pos_ms = 1000.0;
+        end.pos_ts = crate::soloist::now_ms();
+        q.cur = "a".into();
+        assert_eq!(q.sync(&end), Some(Handover::Run(0)));
+    }
+
+    #[test]
+    fn repeat_follows_the_phone_but_not_its_own_echo() {
+        let mut q = Queue { repeat: "context".into(), sent_repeat: "off".into(), seen_repeat: "context".into(), ..Default::default() };
+        // Soloist confirms the "off" Mood sent: Mood's "context" stays
+        let mut s = st("a", &[]);
+        s.repeat = "off".into();
+        q.sync(&s);
+        assert_eq!(q.repeat, "context");
+        // repeat-one switched on the phone: followed
+        s.repeat = "track".into();
+        q.sync(&s);
+        assert_eq!(q.repeat, "track");
     }
 
     #[test]

@@ -338,6 +338,13 @@ impl App {
             }
         }
         ui.data_mut(|d| d.insert_temp(id, k));
+
+        let (r, resp) = row(ui, "yt-prefer-sp", "Mümkünse Spotify'dan çal", "YouTube'dan seçilen şarkı Spotify'da da varsa oradan çalar");
+        switch(ui, r, self.settings.yt_prefer_spotify, accent, "yt-prefer-sp");
+        if resp.clicked() {
+            self.settings.yt_prefer_spotify = !self.settings.yt_prefer_spotify;
+            self.settings.save();
+        }
     }
 }
 
