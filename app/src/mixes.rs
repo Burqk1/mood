@@ -10,6 +10,7 @@
 
 use crate::webapi::{enc, is_unplayable, track_of, Api, TrackRow};
 use crate::*;
+use crate::router::Router;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -92,6 +93,7 @@ struct Inner {
 
 pub struct Mixes {
     api: Arc<Api>,
+    router: Router,
     ctx: egui::Context,
     inner: Arc<Mutex<Inner>>,
 }
@@ -739,7 +741,7 @@ fn load_cache(inner: &mut Inner) {
 // ---------------------------------------------------------------- public API
 
 impl Mixes {
-    pub fn new(api: Arc<Api>, ctx: egui::Context) -> Mixes {
+    pub fn new(api: Arc<Api>, router: Router, ctx: egui::Context) -> Mixes {
         let inner = Arc::new(Mutex::new(Inner { endless: true, ..Default::default() }));
         let i2 = inner.clone();
         let c2 = ctx.clone();
@@ -760,7 +762,7 @@ impl Mixes {
             drop(g);
             c2.request_repaint();
         });
-        Mixes { api, ctx, inner }
+        Mixes { api, router, ctx, inner }
     }
 
     /// Build all mixes in the background (call after login). No-op while
@@ -789,6 +791,7 @@ impl Mixes {
             g.building = true;
         }
         let api = self.api.clone();
+        let router = self.router.clone();
         let inner = self.inner.clone();
         let ctx = self.ctx.clone();
         std::thread::Builder::new()
@@ -827,7 +830,7 @@ impl Mixes {
                     p.and_then(|k| g.mixes.get(&k).map(|rows| (k, rows.clone())))
                 };
                 match pending {
-                    Some((k, rows)) => start_mix(&api, &inner, k, rows),
+                    Some((k, rows)) => start_mix(&api, &router, &inner, k, rows),
                     None if inner.lock().unwrap().mixes.is_empty() => api.toast("Karışım için yeterli şarkı bulunamadı".into()),
                     None => {}
                 }
@@ -850,7 +853,7 @@ impl Mixes {
             }
         };
         match ready {
-            Some(rows) => start_mix(&self.api, &self.inner, kind, rows),
+            Some(rows) => start_mix(&self.api, &self.router, &self.inner, kind, rows),
             None => {
                 let _ = stale;
                 self.api.toast(format!("“{}” hazırlanıyor…", kind.title()));
@@ -868,7 +871,7 @@ impl Mixes {
 
     /// Call every frame. Cheap: a few comparisons; network work runs on a
     /// background thread at most once per track.
-    pub fn tick_endless(&self, st: &crate::soloist::State, engine: &crate::soloist::Engine) {
+    pub fn tick_endless(&self, st: &crate::soloist::State, router: &Router) {
         let Some(tr) = st.track.as_ref() else { return };
         let mut g = self.inner.lock().unwrap();
         if g.last_track != tr.uri {
@@ -913,12 +916,12 @@ impl Mixes {
         });
         let api = self.api.clone();
         let inner = self.inner.clone();
-        let engine = engine.clone();
+        let router = router.clone();
         std::thread::spawn(move || {
             let rows = endless_batch(&api, &current, &pool, &feats, &exclude);
             let n = rows.len();
             for r in &rows {
-                engine.cmd_with("add_to_queue", json!({"uri": r.uri}));
+                router.enqueue(r.into());
             }
             {
                 let mut g = inner.lock().unwrap();
@@ -1037,18 +1040,17 @@ impl Mixes {
     }
 }
 
-fn start_mix(api: &Arc<Api>, inner: &Arc<Mutex<Inner>>, kind: MixKind, rows: Vec<TrackRow>) {
-    let uris: Vec<String> = rows.iter().map(|r| r.uri.clone()).collect();
-    if uris.is_empty() {
+fn start_mix(api: &Arc<Api>, router: &Router, inner: &Arc<Mutex<Inner>>, kind: MixKind, rows: Vec<TrackRow>) {
+    if rows.is_empty() {
         return;
     }
     {
         let mut g = inner.lock().unwrap();
-        g.started = uris.iter().cloned().collect();
+        g.started = rows.iter().map(|r| r.uri.clone()).collect();
         g.fired_for.clear();
     }
-    api.toast(format!("{} · {} şarkı", kind.title(), uris.len()));
-    api.play_uris(uris, 0);
+    api.toast(format!("{} · {} şarkı", kind.title(), rows.len()));
+    router.play(rows.iter().map(Into::into).collect(), 0);
 }
 
 /// ~15 tracks continuing from `cur`: its artists' top tracks plus nearest

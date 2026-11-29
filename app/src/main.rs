@@ -21,6 +21,7 @@ mod theme;
 mod widgets;
 mod mixes;
 mod podcasts;
+mod router;
 mod settings;
 mod settings_page;
 mod setup;
@@ -112,6 +113,8 @@ pub enum Act {
 
 pub struct App {
     engine: soloist::Engine,
+    /// Mood's queue; every play/queue action goes through it
+    router: router::Router,
     api: Arc<Api>,
     images: images::Images,
     gl: Arc<Mutex<glass::Gl>>,
@@ -233,8 +236,10 @@ impl App {
             a.set_device(settings::Settings::load().audio_device);
             Arc::new(a)
         };
+        let router = router::Router::new(api_for_pods.clone(), engine.clone());
         {
             let eng = engine.clone();
+            let rt = router.clone();
             let ctx = cc.egui_ctx.clone();
             std::thread::spawn(move || {
                 let tray = tray::Tray::start(ctx.clone());
@@ -271,8 +276,8 @@ impl App {
                     for e in tray.poll() {
                         match e {
                             tray::TrayEvent::Toggle => eng.cmd(if playing { "pause" } else { "play" }),
-                            tray::TrayEvent::Next => eng.cmd("skip_next"),
-                            tray::TrayEvent::Prev => eng.cmd("skip_prev"),
+                            tray::TrayEvent::Next => rt.next(),
+                            tray::TrayEvent::Prev => rt.prev(),
                             tray::TrayEvent::Show => {
                                 tray::show_window();
                                 ctx.request_repaint();
@@ -291,6 +296,7 @@ impl App {
         }
         App {
             engine: engine.clone(),
+            router: router.clone(),
             api: api_for_pods.clone(),
             images: images::Images::new(cc.egui_ctx.clone()),
             gl: Arc::new(Mutex::new(g)),
@@ -376,7 +382,7 @@ impl App {
             liked_order: std::fs::read_to_string(views::liked_order_path()).ok().and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default(),
             autoscroll: None,
             np_layout_art: Rect::NOTHING,
-            mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
+            mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), router, cc.egui_ctx.clone())),
             mixes_started: false,
             show_added: false,
             liked_chip: 0,
@@ -414,9 +420,9 @@ impl App {
         for a in std::mem::take(&mut self.acts) {
             match a {
                 Act::Go(v) => self.go(v),
-                Act::PlayCtx(c, o) => self.api.play_context(c, o),
-                Act::PlayUris(u, i) => self.api.play_uris(u, i),
-                Act::Queue(u) => self.engine.cmd_with("add_to_queue", json!({"uri": u})),
+                Act::PlayCtx(c, o) => self.router.play_context(c, o),
+                Act::PlayUris(u, i) => self.router.play_uris(u, i),
+                Act::Queue(u) => self.router.enqueue_uri(u),
                 Act::Login => self.api.login(),
                 Act::Like(row, on) => self.api.set_liked(row, on),
                 Act::AddTo(id, name, uri) => self.api.add_to_playlist(id, name, uri),
@@ -447,12 +453,12 @@ impl App {
                 Act::ArtistMix(id, name) => self.api.artist_mix(id, name),
                 Act::Mix(k) => self.mixes.play(k),
                 Act::QueueAll(kind, id) => {
-                    let (api, eng) = (self.api.clone(), self.engine.clone());
+                    let (api, router) = (self.api.clone(), self.router.clone());
                     std::thread::spawn(move || match api.track_uris(kind, &id) {
                         Ok(uris) => {
                             let n = uris.len().min(80);
                             for u in uris.into_iter().take(80) {
-                                eng.cmd_with("add_to_queue", json!({"uri": u}));
+                                router.enqueue_uri(u);
                             }
                             api.toast(format!("{n} şarkı sıraya eklendi"));
                         }
@@ -597,6 +603,8 @@ impl eframe::App for App {
             self.soloist_ok = soloist::installed();
         }
         let st = self.engine.state.lock().unwrap().clone();
+        // follow Soloist (phone skips, shuffle, Next up); no-op unless it reported something
+        self.router.sync(&st);
 
         // album art → ambient background + accent
         let want = st.track.as_ref().map(|t| t.cover_large.clone()).unwrap_or_default();
@@ -687,8 +695,8 @@ impl eframe::App for App {
                 smtc::MediaCmd::Play if !st.playing() => self.toggle_play(&st),
                 smtc::MediaCmd::Pause if st.playing() => self.engine.cmd("pause"),
                 smtc::MediaCmd::Toggle => self.toggle_play(&st),
-                smtc::MediaCmd::Next => self.engine.cmd("skip_next"),
-                smtc::MediaCmd::Prev => self.engine.cmd("skip_prev"),
+                smtc::MediaCmd::Next => self.router.next(),
+                smtc::MediaCmd::Prev => self.router.prev(),
                 _ => {}
             }
         }
@@ -727,7 +735,7 @@ impl eframe::App for App {
             self.mixes_started = true;
             self.mixes.prefetch();
         }
-        self.mixes.tick_endless(&st, &self.engine);
+        self.mixes.tick_endless(&st, &self.router);
         let viz = self.settings.visualizer && self.live && !self.mini;
         self.dj.set_options(self.settings.fade, self.settings.level, self.settings.analyze, viz);
         dj::set_crossfade(self.settings.xfade);
@@ -755,10 +763,10 @@ impl eframe::App for App {
                 self.toggle_play(&st);
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::ArrowRight)) {
-                self.engine.cmd("skip_next");
+                self.router.next();
             }
             if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::ArrowLeft)) {
-                self.engine.cmd("skip_prev");
+                self.router.prev();
             }
             if ctx.input(|i| i.key_pressed(Key::Escape) || (i.modifiers.alt && i.key_pressed(Key::ArrowLeft))) {
                 if self.view == View::Now {
