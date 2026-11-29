@@ -4,7 +4,7 @@
 
 <p align="center">
   Windows için hafif, cam görünümlü bir Spotify istemcisi.<br>
-  Rust ile yazıldı · resmi Spotify bileşenleriyle çalar · 8 MB kurulum
+  Rust ile yazıldı · resmi Spotify bileşenleriyle çalar · 9 MB kurulum
 </p>
 
 <p align="center">
@@ -25,11 +25,13 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 | | **Mood** (çalarken) | Spotify masaüstü (boşta) |
 |---|---|---|
 | Açılış | **0,13 sn** | 0,88 sn |
-| Bellek (RAM) | **~200 MB** | ~1.060 MB |
-| İşlemci (30 sn ortalama) | %6,5 tek çekirdek | %7,7 tek çekirdek |
-| Kurulum boyutu | **8 MB** (+31 MB Soloist) | 444 MB |
+| Bellek: pencere öndeyken | **~130 MB** | ~1.060 MB |
+| Bellek: arka planda / tepside | **~17 MB** | ~1.060 MB |
+| İşlemci: pencere öndeyken | %4 tek çekirdek | %7,7 tek çekirdek |
+| İşlemci: arka planda | **%0,5** tek çekirdek | |
+| Kurulum boyutu | **9 MB** (+31 MB Soloist) | 444 MB |
 
-<sub>Aynı bilgisayarda ölçüldü. Mood çalarken, Spotify boşta beklerken; yani karşılaştırma Spotify'ın lehine.</sub>
+<sub>Aynı bilgisayarda ölçüldü; Mood müzik çalarken, Spotify boşta beklerken. Bellekteki payın çoğu ekran kartı sürücüsünün (Mood'un kendi kodu ~8 MB). Pencere arka plana geçince Mood kullanılmayan belleği Windows'a geri verir.</sub>
 
 ## Ekran görüntüleri
 

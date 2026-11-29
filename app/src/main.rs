@@ -365,6 +365,8 @@ pub struct App {
     own_pls: Vec<(String, String)>,
     /// scroll-area salt of the table under the next page header (collapse on scroll)
     hdr_salt: Option<String>,
+    /// distinct colours of the current cover (colour picker)
+    cover_palette: Vec<[f32; 3]>,
     /// local custom order of Liked Songs (uris)
     liked_order: Vec<String>,
     /// middle-click autoscroll: (anchor, started, dragged while held)
@@ -524,6 +526,7 @@ impl App {
             logo_tex: None,
             own_pls: Vec::new(),
             hdr_salt: None,
+            cover_palette: Vec::new(),
             liked_order: std::fs::read_to_string(views::liked_order_path()).ok().and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok()).unwrap_or_default(),
             autoscroll: None,
             np_layout_art: Rect::NOTHING,
@@ -1458,6 +1461,7 @@ impl eframe::App for App {
         }
         if let Some(c) = self.cover_slot.lock().unwrap().take() {
             if c.url == self.cover_url {
+                self.cover_palette = c.palette.clone();
                 let target = self.settings.accent.unwrap_or(c.accent);
                 if target != self.accent {
                     self.accent_fade = Some((self.accent, target, Instant::now()));

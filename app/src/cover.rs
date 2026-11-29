@@ -11,8 +11,10 @@ pub struct Cover {
     pub w: u32,
     pub h: u32,
     pub rgba: Vec<u8>,
-    /// saturated, mid-bright colour taken from the art
+    /// UI accent taken from the art (vivid only when it covers enough of it)
     pub accent: [f32; 3],
+    /// distinct colours of the art, largest first (for the colour picker)
+    pub palette: Vec<[f32; 3]>,
 }
 
 pub type Slot = Arc<Mutex<Option<Cover>>>;
@@ -24,31 +26,82 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
-fn accent_of(img: &image::RgbaImage) -> [f32; 3] {
-    let small = image::imageops::thumbnail(img, 24, 24);
-    let mut best = (0.0f32, [0.5f32, 0.4, 0.6]);
-    let mut avg = [0.0f32; 3];
-    for p in small.pixels() {
-        let c = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
-        for i in 0..3 {
-            avg[i] += c[i];
-        }
-        let mx = c[0].max(c[1]).max(c[2]);
-        let mn = c[0].min(c[1]).min(c[2]);
-        let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
-        let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        // prefer vivid colours that are neither near-black nor near-white
-        let score = sat * (1.0 - (l - 0.5).abs() * 1.4).max(0.0);
-        if score > best.0 {
-            best = (score, c);
-        }
-    }
-    let n = (small.width() * small.height()) as f32;
-    let c = if best.0 > 0.12 { best.1 } else { [avg[0] / n, avg[1] / n, avg[2] / n] };
-    // normalise brightness so it works as a UI accent on dark glass
+/// Brightness-normalised so a colour works as a UI accent on dark glass.
+fn ui_colour(c: [f32; 3]) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]).max(1e-3);
+    let mn = c[0].min(c[1]).min(c[2]);
+    let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+    if sat < 0.18 {
+        // greys/blacks/whites: a light neutral that keeps the cover's tint
+        let l = (c[0] + c[1] + c[2]) / 3.0;
+        let t = [c[0] - l, c[1] - l, c[2] - l];
+        return [(0.80 + t[0] * 0.6).clamp(0.0, 1.0), (0.80 + t[1] * 0.6).clamp(0.0, 1.0), (0.82 + t[2] * 0.6).clamp(0.0, 1.0)];
+    }
     let k = 0.85 / mx;
     [(c[0] * k).min(1.0), (c[1] * k).min(1.0), (c[2] * k).min(1.0)]
+}
+
+/// Colour groups of the artwork, largest first: (share of the image, mean colour).
+fn palette_of(img: &image::RgbaImage) -> Vec<(f32, [f32; 3])> {
+    let small = image::imageops::thumbnail(img, 48, 48);
+    // bins: 12 hues × 3 saturation × 3 lightness, plus 4 neutral lightness bins
+    let mut sums: std::collections::HashMap<u32, ([f32; 3], u32)> = std::collections::HashMap::new();
+    let mut n = 0u32;
+    for p in small.pixels() {
+        let c = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
+        let mx = c[0].max(c[1]).max(c[2]);
+        let mn = c[0].min(c[1]).min(c[2]);
+        let l = (mx + mn) / 2.0;
+        let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        let key = if sat < 0.18 || mx < 0.12 {
+            1000 + (l * 3.99) as u32
+        } else {
+            let d = (mx - mn).max(1e-6);
+            let h = if mx == c[0] { ((c[1] - c[2]) / d).rem_euclid(6.0) } else if mx == c[1] { (c[2] - c[0]) / d + 2.0 } else { (c[0] - c[1]) / d + 4.0 } / 6.0;
+            ((h * 12.0) as u32 % 12) * 9 + ((sat * 2.99) as u32) * 3 + (l * 2.99) as u32
+        };
+        let e = sums.entry(key).or_insert(([0.0; 3], 0));
+        for i in 0..3 {
+            e.0[i] += c[i];
+        }
+        e.1 += 1;
+        n += 1;
+    }
+    let mut v: Vec<(f32, [f32; 3])> = sums.into_values().map(|(s, k)| (k as f32 / n.max(1) as f32, [s[0] / k as f32, s[1] / k as f32, s[2] / k as f32])).collect();
+    v.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    v
+}
+
+fn is_vivid(c: [f32; 3]) -> bool {
+    let mx = c[0].max(c[1]).max(c[2]);
+    let mn = c[0].min(c[1]).min(c[2]);
+    mx > 0.15 && (mx - mn) / mx.max(1e-3) >= 0.25
+}
+
+/// Accent: a vivid colour only when it covers a real part of the cover;
+/// otherwise the cover's own (neutral) tone. Plus up to 6 distinct swatches.
+fn colours_of(img: &image::RgbaImage) -> ([f32; 3], Vec<[f32; 3]>) {
+    let pal = palette_of(img);
+    let vivid_total: f32 = pal.iter().filter(|p| is_vivid(p.1)).map(|p| p.0).sum();
+    let accent = match pal.iter().filter(|p| is_vivid(p.1)).max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)) {
+        Some(v) if v.0 >= 0.12 || vivid_total >= 0.3 => ui_colour(v.1),
+        _ => ui_colour(pal.first().map(|p| p.1).unwrap_or([0.5, 0.5, 0.5])),
+    };
+    // swatches: significant groups, visually distinct
+    let mut sw: Vec<[f32; 3]> = Vec::new();
+    for (share, c) in pal.iter() {
+        if *share < 0.004 {
+            continue;
+        }
+        let u = ui_colour(*c);
+        if sw.iter().all(|s| (0..3).map(|i| (s[i] - u[i]).abs()).sum::<f32>() > 0.18) {
+            sw.push(u);
+        }
+        if sw.len() >= 6 {
+            break;
+        }
+    }
+    (accent, sw)
 }
 
 /// Download + decode in the background; the result lands in `slot`.
@@ -60,9 +113,38 @@ pub fn load(url: String, slot: Slot, ctx: egui::Context) {
         if rgba.width() > 640 {
             rgba = image::imageops::resize(&rgba, 640, 640, image::imageops::FilterType::Triangle);
         }
-        let accent = accent_of(&rgba);
+        let (accent, palette) = colours_of(&rgba);
         let (w, h) = rgba.dimensions();
-        *slot.lock().unwrap() = Some(Cover { url, w, h, rgba: rgba.into_raw(), accent });
+        *slot.lock().unwrap() = Some(Cover { url, w, h, rgba: rgba.into_raw(), accent, palette });
         ctx.request_repaint();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn img(f: impl Fn(u32, u32) -> [u8; 3]) -> image::RgbaImage {
+        image::RgbaImage::from_fn(96, 96, |x, y| {
+            let c = f(x, y);
+            image::Rgba([c[0], c[1], c[2], 255])
+        })
+    }
+
+    #[test]
+    fn grey_cover_with_small_blue_spot_is_neutral() {
+        let im = img(|x, y| if x < 8 && y < 8 { [30, 120, 230] } else { [40, 40, 44] });
+        let (a, pal) = colours_of(&im);
+        let mx = a[0].max(a[1]).max(a[2]);
+        let mn = a[0].min(a[1]).min(a[2]);
+        assert!((mx - mn) / mx < 0.2, "accent should be neutral, got {a:?}");
+        assert!(pal.len() >= 2, "palette should include the blue spot too");
+    }
+
+    #[test]
+    fn half_red_cover_is_red() {
+        let im = img(|x, _| if x < 48 { [200, 30, 40] } else { [20, 20, 22] });
+        let (a, _) = colours_of(&im);
+        assert!(a[0] > a[1] * 2.0 && a[0] > a[2] * 2.0, "accent should be red, got {a:?}");
+    }
 }

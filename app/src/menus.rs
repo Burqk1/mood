@@ -537,12 +537,13 @@ impl App {
         let screen = ui.max_rect();
         let ctx = ui.ctx().clone();
         let height = match d {
-            Dialog::Color(..) => 380.0,
+            Dialog::Color(..) => 440.0,
             Dialog::Discord(..) | Dialog::Details(..) => 250.0,
             _ => 196.0,
         };
         let panel = Rect::from_center_size(screen.center() - Vec2::new(0.0, 30.0), Vec2::new(460.0, height));
         let profiles = self.settings.profiles.clone();
+        let cover_pal = self.cover_palette.clone();
         let mut prof_save: Option<(String, [f32; 3])> = None;
         let mut prof_del: Option<usize> = None;
         let accent = self.accent;
@@ -587,6 +588,26 @@ impl App {
                             preview = Some(*p);
                         }
                     }
+                    // this song's colours
+                    let g = kicker(ui, "BU ŞARKININ RENKLERİ", 10.0, faint());
+                    ui.painter().galley(Pos2::new(field.left(), field.top() + 40.0), g, WHITE);
+                    if cover_pal.is_empty() {
+                        ui.painter().text(Pos2::new(field.left(), field.top() + 70.0), Align2::LEFT_CENTER, "Çalan şarkı yok", f_reg(13.0), faint());
+                    }
+                    for (i, p) in cover_pal.iter().enumerate() {
+                        let cpos = Pos2::new(field.left() + 16.0 + i as f32 * 44.0, field.top() + 72.0);
+                        let resp = ui.interact(Rect::from_center_size(cpos, Vec2::splat(34.0)), egui::Id::new(("cover-sw", i)), Sense::click());
+                        let sel = (0..3).all(|k| (p[k] - c[k]).abs() < 0.01);
+                        if sel || resp.hovered() {
+                            ui.painter().circle_stroke(cpos, 17.0, egui::Stroke::new(2.0, WHITE));
+                        }
+                        ui.painter().circle_filled(cpos, 14.0, rgb(*p));
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            *c = *p;
+                            preview = Some(*p);
+                        }
+                    }
+                    let field = field.translate(Vec2::new(0.0, 60.0));
                     let row = Rect::from_min_size(Pos2::new(field.left(), field.top() + 42.0), Vec2::new(field.width(), 36.0));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row));
                     child.horizontal(|ui| {
