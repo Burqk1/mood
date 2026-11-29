@@ -364,6 +364,35 @@ pub fn best_match_min(target: &Candidate, cands: &[Candidate], min: f32) -> Opti
     best
 }
 
+/// One-to-one pairing of two result lists (e.g. Spotify songs and YouTube
+/// videos for the same search): the best-scoring pairs ≥ `min` are taken
+/// first, so a video stands in for at most one song and the other way round.
+/// Returns, per target, the index of its candidate (if any), and the indices
+/// of candidates left over, in their original order.
+pub fn pair_up(targets: &[Candidate], cands: &[Candidate], min: f32) -> (Vec<Option<usize>>, Vec<usize>) {
+    let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+    for (ti, t) in targets.iter().enumerate() {
+        for (ci, c) in cands.iter().enumerate() {
+            let s = score(t, c);
+            if s >= min {
+                pairs.push((s, ti, ci));
+            }
+        }
+    }
+    // best first; ties keep list order (earlier results rank higher)
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let mut of_target = vec![None; targets.len()];
+    let mut used = vec![false; cands.len()];
+    for (_, ti, ci) in pairs {
+        if of_target[ti].is_none() && !used[ci] {
+            of_target[ti] = Some(ci);
+            used[ci] = true;
+        }
+    }
+    let rest = (0..cands.len()).filter(|&i| !used[i]).collect();
+    (of_target, rest)
+}
+
 /// Convenience over tracks.
 pub fn best_track_match(target: &Track, cands: &[Track]) -> Option<(usize, f32)> {
     let t = Candidate::from_track(target);
@@ -505,6 +534,29 @@ mod tests {
         let sp = c("Gesi Bağları", "Fikret Kızılok", 200, None);
         let cands = vec![c("Totally Different Song", "Other", 200, Some("Other")), c("Another Thing (Official Video)", "Nope", 180, None)];
         assert!(best_match(&sp, &cands).is_none());
+    }
+
+    #[test]
+    fn pair_up_one_to_one() {
+        let sp = vec![c("Şımarık", "Tarkan", 233, None), c("Kuzu Kuzu", "Tarkan", 245, None), c("Gesi Bağları", "Fikret Kızılok", 200, None)];
+        let yt = vec![
+            c("Tarkan - Kuzu Kuzu (Official Video)", "Tarkan", 247, Some("Tarkan")),
+            c("Şımarık", "Tarkan", 233, Some("Tarkan - Topic")),
+            c("Tarkan - Şımarık (Official Video)", "Tarkan", 236, Some("Tarkan")),
+            c("Totally Different Song", "Other", 200, Some("Other")),
+        ];
+        let (of, rest) = pair_up(&sp, &yt, MATCH_MIN);
+        // the Topic upload wins Şımarık; the other Şımarık video stays unmatched
+        assert_eq!(of, vec![Some(1), Some(0), None]);
+        assert_eq!(rest, vec![2, 3]);
+    }
+
+    #[test]
+    fn pair_up_empty_sides() {
+        let sp = vec![c("Şımarık", "Tarkan", 233, None)];
+        assert_eq!(pair_up(&sp, &[], MATCH_MIN), (vec![None], vec![]));
+        let yt = vec![c("Şımarık", "Tarkan", 233, Some("Tarkan - Topic"))];
+        assert_eq!(pair_up(&[], &yt, MATCH_MIN), (vec![], vec![0]));
     }
 
     #[test]

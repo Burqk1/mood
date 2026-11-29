@@ -46,6 +46,91 @@ pub struct YtSearch {
     pub err: String,
 }
 
+/// Width a Spotify row reserves for the "YouTube" chip (see `yt_alt_chip`).
+pub const YT_CHIP_W: f32 = 84.0;
+
+/// YouTube's part of the merged "Şarkılar" search list.
+#[derive(Default, Debug, PartialEq)]
+pub struct YtSongs {
+    /// per Spotify row: the video of the same song (playable ones only)
+    pub alt: Vec<Option<YtVideo>>,
+    /// videos that are no Spotify song of the list, in YouTube's order
+    pub extra: Vec<YtVideo>,
+    pub loading: bool,
+    pub err: String,
+}
+
+impl YtSongs {
+    pub fn any_alt(&self) -> bool {
+        self.alt.iter().any(Option::is_some)
+    }
+}
+
+/// Last merge (key = hash of both result lists), so matching runs once per change.
+static SONGS: Mutex<Option<(u64, Arc<YtSongs>)>> = Mutex::new(None);
+
+/// Pair YouTube's results with Spotify's: a video that is the same song as a
+/// Spotify row (matcher score ≥ MATCH_MIN, one-to-one) becomes that row's
+/// "YouTube" chip; the rest are listed after the Spotify songs. A video that
+/// can't be embedded and is a duplicate of a Spotify song is dropped.
+pub fn merge_songs(rows: &[webapi::TrackRow], vids: &[YtVideo], loading: bool, err: &str) -> YtSongs {
+    let targets: Vec<matcher::Candidate> = rows.iter().map(|r| matcher::Candidate::from_track(&Track::from(r))).collect();
+    let ok: Vec<usize> = (0..vids.len()).filter(|&i| vids[i].embeddable).collect();
+    let cands: Vec<matcher::Candidate> = ok.iter().map(|&i| vids[i].candidate()).collect();
+    let (of, rest) = matcher::pair_up(&targets, &cands, matcher::MATCH_MIN);
+    let alt = of.into_iter().map(|c| c.map(|c| vids[ok[c]].clone())).collect();
+    let mut extra_idx: Vec<usize> = rest.into_iter().map(|c| ok[c]).collect();
+    for (i, v) in vids.iter().enumerate() {
+        // (any Spotify row as the target: the video's own candidate keeps the channel)
+        let dup = targets.iter().any(|t| matcher::score(t, &v.candidate()) >= matcher::MATCH_MIN);
+        if !v.embeddable && !dup {
+            extra_idx.push(i);
+        }
+    }
+    extra_idx.sort_unstable();
+    YtSongs { alt, extra: extra_idx.into_iter().map(|i| vids[i].clone()).collect(), loading, err: err.to_string() }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn row(name: &str, artist: &str, secs: u64) -> webapi::TrackRow {
+        webapi::TrackRow { uri: format!("spotify:track:{name}"), name: name.into(), artists: vec![(artist.into(), String::new())], duration_ms: secs * 1000, ..Default::default() }
+    }
+
+    fn vid(id: &str, title: &str, channel: &str, secs: u64, embeddable: bool) -> YtVideo {
+        YtVideo { id: id.into(), title: title.into(), channel: channel.into(), duration_ms: secs * 1000, embeddable, ..Default::default() }
+    }
+
+    #[test]
+    fn matched_video_becomes_chip_rest_follows() {
+        let rows = vec![row("Şımarık", "Tarkan", 233), row("Kuzu Kuzu", "Tarkan", 245)];
+        let vids = vec![
+            vid("a", "Tarkan - Şımarık (Official Video)", "Tarkan", 236, true),
+            vid("b", "Tarkan - Live in Concert 2010", "Tarkan", 3600, true),
+            vid("c", "Tarkan - Kuzu Kuzu (Official Video)", "Tarkan", 247, false),
+            vid("d", "Tarkan Interview", "Some TV", 900, false),
+        ];
+        let m = merge_songs(&rows, &vids, false, "");
+        assert_eq!(m.alt[0].as_ref().map(|v| v.id.as_str()), Some("a"));
+        // the only Kuzu Kuzu video can't be embedded: no chip, and not listed twice
+        assert!(m.alt[1].is_none());
+        let extra: Vec<&str> = m.extra.iter().map(|v| v.id.as_str()).collect();
+        assert_eq!(extra, vec!["b", "d"]);
+        assert!(m.any_alt());
+    }
+
+    #[test]
+    fn no_spotify_rows_lists_everything() {
+        let vids = vec![vid("a", "Song", "X", 200, true), vid("b", "Other", "Y", 200, false)];
+        let m = merge_songs(&[], &vids, true, "kota");
+        assert_eq!(m.extra.len(), 2);
+        assert!(m.loading);
+        assert_eq!(m.err, "kota");
+    }
+}
+
 #[derive(Default)]
 pub struct Fallback {
     /// uri of the Spotify track being looked up
@@ -697,76 +782,210 @@ impl App {
         });
     }
 
-    /// "YouTube" section under the Spotify results.
-    pub(crate) fn yt_search_section(&mut self, ui: &mut egui::Ui, current: &str) {
+    /// The YouTube side of the merged "Şarkılar" list for Spotify's results
+    /// `rows` of query `q` (None: YouTube is off). Matching runs only when
+    /// either side changes, not every frame.
+    pub(crate) fn yt_songs(&self, q: &str, rows: &[webapi::TrackRow]) -> Option<Arc<YtSongs>> {
         if !self.yt_ready() {
-            return;
+            return None;
         }
-        let s = self.ytd.search.lock().unwrap().clone();
-        if s.q.is_empty() {
-            return;
+        let pending = self.ytd.search_due.is_some();
+        let s = self.ytd.search.lock().unwrap();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (q, &s.q, s.loading, &s.err, pending).hash(&mut h);
+            for v in &s.res {
+                v.id.hash(&mut h);
+            }
+            for r in rows {
+                r.uri.hash(&mut h);
+            }
+            h.finish()
+        };
+        let mut cache = SONGS.lock().unwrap();
+        if let Some((k, v)) = cache.as_ref() {
+            if *k == key {
+                return Some(v.clone());
+            }
         }
-        ui.add_space(26.0);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("YouTube").font(f_serif(27.0)).color(WHITE));
-        });
-        ui.add_space(10.0);
+        let songs = if s.q.is_empty() || s.q != q {
+            // YouTube has not caught up with this text yet (it waits longer)
+            YtSongs { alt: vec![None; rows.len()], loading: s.loading || pending, ..Default::default() }
+        } else {
+            merge_songs(rows, &s.res, s.loading, &s.err)
+        };
+        let songs = Arc::new(songs);
+        *cache = Some((key, songs.clone()));
+        Some(songs)
+    }
+
+    /// "Aranıyor…", a quota / key error, or "nothing on YouTube" under the list.
+    pub(crate) fn yt_songs_status(&self, ui: &mut egui::Ui, s: &YtSongs) {
         if s.loading {
-            ui.label(egui::RichText::new("YouTube'da aranıyor…").font(f_reg(14.0)).color(dim()));
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("YouTube'da aranıyor…").font(f_reg(13.5)).color(dim()));
         }
         if !s.err.is_empty() {
+            ui.add_space(8.0);
             let g = wrapped(ui, &s.err, f_reg(13.5), Color32::from_rgb(255, 170, 150), ui.available_width().min(620.0), 3);
             let (r, _) = ui.allocate_exact_size(g.size() + Vec2::new(0.0, 8.0), Sense::hover());
             ui.painter().galley(r.min, g, WHITE);
         }
-        if !s.loading && s.err.is_empty() && s.res.is_empty() {
-            ui.label(egui::RichText::new(format!("“{}” için YouTube'da sonuç yok", s.q)).font(f_reg(14.0)).color(dim()));
-        }
-        ui.spacing_mut().item_spacing.y = 0.0;
+    }
+
+    /// Small "YouTube" chip on a Spotify row that has a video version, drawn
+    /// into the `YT_CHIP_W` reserved left of the heart. Click plays the video,
+    /// right click also offers "Sıraya ekle". Returns true when it played.
+    pub(crate) fn yt_alt_chip(&mut self, ui: &mut egui::Ui, row: Rect, i: usize, v: &YtVideo, current: &str) -> bool {
+        let g = ui.painter().layout_no_wrap("YouTube".into(), f_semi(10.5), WHITE);
+        let size = Vec2::new(g.size().x + 30.0, 22.0);
+        let r = Rect::from_min_size(Pos2::new(row.right() - 104.0 - size.x, row.center().y - size.y / 2.0), size);
+        let resp = ui.interact(r, ui.make_persistent_id(("yt-alt", i, &v.id)), Sense::click());
+        let playing = current == yt_link(&v.id);
         let accent = rgb(self.accent);
-        for (i, v) in s.res.iter().enumerate() {
-            let w = ui.available_width();
-            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::click());
-            if !ui.is_rect_visible(r) {
-                continue;
+        let row_hover = ui.ctx().pointer_hover_pos().is_some_and(|p| row.contains(p));
+        let a = if resp.hovered() { 46 } else if row_hover || playing { 26 } else { 14 };
+        ui.painter().rect_filled(r, r.height() / 2.0, Color32::from_white_alpha(a));
+        ui.painter().rect_stroke(r, r.height() / 2.0, egui::Stroke::new(1.0, if playing { accent } else { Color32::from_white_alpha(40) }), egui::StrokeKind::Inside);
+        let fg = if playing { accent } else if resp.hovered() || row_hover { WHITE } else { dim() };
+        ui.painter().text(Pos2::new(r.left() + 11.0, r.center().y), Align2::CENTER_CENTER, I_PLAY, f_icon(8.5), fg);
+        ui.painter().text(Pos2::new(r.left() + 20.0, r.center().y), Align2::LEFT_CENTER, "YouTube", f_semi(10.5), fg);
+        let mut played = false;
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(format!("YouTube sürümünü çal: {} · {}", v.title, crate::youtube::clean_channel(&v.channel)));
+        if resp.clicked() {
+            self.router.play(vec![v.to_track()], 0);
+            played = true;
+        }
+        resp.context_menu(|ui| {
+            menu_style(ui);
+            if mi(ui, I_PLAY, "YouTube sürümünü çal") {
+                self.router.play(vec![v.to_track()], 0);
+                played = true;
+                ui.close();
             }
-            let add_r = Rect::from_center_size(Pos2::new(r.right() - 70.0, r.center().y), Vec2::new(122.0, 32.0));
-            let hovered = resp.hovered() || ui.ctx().pointer_hover_pos().is_some_and(|p| add_r.contains(p));
-            let playing = current == yt_link(&v.id);
-            if hovered || playing {
-                ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if hovered { 20 } else { 12 }));
-            }
-            let th = Rect::from_min_size(Pos2::new(r.left() + 12.0, r.top() + 8.0), Vec2::new(85.0, 48.0));
-            self.img(ui, &v.thumb, 0, th, 6.0);
-            if !v.embeddable {
-                ui.painter().rect_filled(th, 6.0, Color32::from_black_alpha(150));
-            }
-            if hovered && v.embeddable {
-                ui.painter().circle_filled(th.center(), 14.0, Color32::from_black_alpha(140));
-                ui.painter().text(th.center() + Vec2::new(1.0, 0.0), Align2::CENTER_CENTER, I_PLAY, f_icon(12.0), WHITE);
-            }
-            let x0 = th.right() + 14.0;
-            let tw = (add_r.left() - 70.0 - x0).max(80.0);
-            let (c1, c2) = if v.embeddable { (if playing { accent } else { WHITE }, dim()) } else { (Color32::from_white_alpha(90), Color32::from_white_alpha(60)) };
-            let g = wrapped(ui, &v.title, f_semi(15.0), c1, tw, 1);
-            ui.painter().galley(Pos2::new(x0, r.top() + 13.0), g, WHITE);
-            let sub = if v.embeddable { v.channel.clone() } else { format!("{} · dışarıda oynatmaya kapalı", v.channel) };
-            let g = wrapped(ui, &sub, f_reg(13.0), c2, tw, 1);
-            ui.painter().galley(Pos2::new(x0, r.top() + 35.0), g, WHITE);
-            if v.duration_ms > 0 {
-                ui.painter().text(Pos2::new(add_r.left() - 16.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(v.duration_ms as f64), f_mono(12.5), faint());
-            }
-            if !v.embeddable {
-                continue;
-            }
-            if pill_btn(ui, &format!("yt-add-{i}"), add_r, menus::I_ADD, "Sıraya ekle", None) {
+            if mi(ui, I_LIST, "YouTube sürümünü sıraya ekle") {
                 self.router.enqueue(v.to_track());
                 self.api.toast(format!("Sıraya eklendi: {}", v.title));
-            } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.router.play(vec![v.to_track()], 0);
+                ui.close();
+            }
+        });
+        played
+    }
+
+    /// A YouTube video as a row of the "Şarkılar" list (same columns as a
+    /// Spotify row): square-cropped thumbnail, "YouTube" badge, the channel as
+    /// the artist. A click plays it; "Sıraya ekle" on hover and right click.
+    /// Returns true when it started playing.
+    pub(crate) fn yt_song_row(&mut self, ui: &mut egui::Ui, n: usize, v: &YtVideo, current: &str) -> bool {
+        const ROW_H: f32 = 56.0;
+        let w = ui.available_width();
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
+        if !ui.is_rect_visible(r) {
+            return false;
+        }
+        let ok = v.embeddable;
+        let add_r = Rect::from_center_size(Pos2::new(r.right() - 82.0, r.center().y), Vec2::splat(30.0));
+        let add = if ok { Some(ui.interact(add_r, ui.make_persistent_id(("yt-add", n, &v.id)), Sense::click())) } else { None };
+        let hovered = resp.hovered() || add.as_ref().is_some_and(|a| a.hovered());
+        let playing = current == yt_link(&v.id);
+        let accent = rgb(self.accent);
+        if hovered || playing {
+            ui.painter().rect_filled(r, 10.0, Color32::from_white_alpha(if hovered { 20 } else { 12 }));
+        }
+        let num = Rect::from_min_size(r.min, Vec2::new(44.0, ROW_H));
+        if !ok {
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, format!("{}", n + 1), f_mono(12.5), Color32::from_white_alpha(60));
+        } else if hovered {
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, I_PLAY, f_icon(13.0), WHITE);
+        } else if playing {
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, I_VOLUME, f_icon(14.0), accent);
+        } else {
+            ui.painter().text(num.center(), Align2::CENTER_CENTER, format!("{}", n + 1), f_mono(12.5), faint());
+        }
+        let art = Rect::from_min_size(Pos2::new(r.left() + 52.0, r.top() + 8.0), Vec2::splat(40.0));
+        self.yt_art(ui, &v.thumb, art, 6.0);
+        if !ok {
+            ui.painter().rect_filled(art, 6.0, Color32::from_black_alpha(150));
+        }
+        let x0 = art.right() + 14.0;
+        let usable = w - (x0 - r.left()) - 110.0;
+        let tw = usable * 0.56;
+        let (c1, c2) = if ok { (if playing { accent } else { WHITE }, dim()) } else { (Color32::from_white_alpha(90), Color32::from_white_alpha(60)) };
+        let g = wrapped(ui, &v.title, f_semi(15.0), c1, tw - 12.0, 1);
+        ui.painter().galley(Pos2::new(x0, r.top() + 9.0), g, WHITE);
+        let bw = yt_badge(ui, Pos2::new(x0, r.top() + 38.0), 9.0) + 6.0;
+        let g = wrapped(ui, &crate::youtube::clean_channel(&v.channel), f_reg(13.0), c2, (tw - 12.0 - bw).max(20.0), 1);
+        ui.painter().galley(Pos2::new(x0 + bw, r.top() + 30.0), g, WHITE);
+        if !ok {
+            let g = wrapped(ui, "Dışarıda oynatmaya kapalı", f_reg(13.5), c2, usable - tw - 12.0, 1);
+            ui.painter().galley(Pos2::new(x0 + tw, r.center().y - 9.0), g, WHITE);
+        }
+        if v.duration_ms > 0 {
+            ui.painter().text(Pos2::new(r.right() - 18.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(v.duration_ms as f64), f_mono(12.0), dim());
+        }
+        let mut played = false;
+        let mut queue = false;
+        if let Some(add) = add {
+            if hovered {
+                let col = if add.hovered() { WHITE } else { dim() };
+                ui.painter().text(add_r.center(), Align2::CENTER_CENTER, menus::I_ADD, f_icon(13.0), col);
+            }
+            if add.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Sıraya ekle").clicked() {
+                queue = true;
             }
         }
+        let resp = if ok { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp.on_hover_text("Yükleyen, videonun başka uygulamalarda oynatılmasını kapatmış") };
+        if ok && !queue && resp.clicked() {
+            self.router.play(vec![v.to_track()], 0);
+            played = true;
+        }
+        let link = yt_link(&v.id);
+        resp.context_menu(|ui| {
+            menu_style(ui);
+            if ok && mi(ui, I_PLAY, "Çal") {
+                self.router.play(vec![v.to_track()], 0);
+                played = true;
+                ui.close();
+            }
+            if ok && mi(ui, I_LIST, "Sıraya ekle") {
+                queue = true;
+                ui.close();
+            }
+            if mi(ui, menus::I_LINK, "Bağlantıyı kopyala") {
+                self.acts.push(Act::Copy(link.clone()));
+                ui.close();
+            }
+        });
+        if queue {
+            self.router.enqueue(v.to_track());
+            self.api.toast(format!("Sıraya eklendi: {}", v.title));
+        }
+        played
+    }
+
+    /// Songs list with YouTube only (a pasted link, or no Spotify results).
+    /// Returns true when a row started playing.
+    pub(crate) fn yt_search_section(&mut self, ui: &mut egui::Ui, current: &str, title: &str) -> bool {
+        let q = self.ytd.search.lock().unwrap().q.clone();
+        let Some(s) = self.yt_songs(&q, &[]) else { return false };
+        if q.is_empty() {
+            return false;
+        }
+        ui.add_space(26.0);
+        ui.label(egui::RichText::new(title).font(f_serif(27.0)).color(WHITE));
+        ui.add_space(10.0);
+        if !s.loading && s.err.is_empty() && s.extra.is_empty() {
+            ui.label(egui::RichText::new(format!("“{q}” için YouTube'da sonuç yok")).font(f_reg(14.0)).color(dim()));
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut played = false;
+        for (i, v) in s.extra.iter().enumerate() {
+            played |= self.yt_song_row(ui, i, v, current);
+        }
         ui.spacing_mut().item_spacing.y = 8.0;
+        self.yt_songs_status(ui, &s);
+        played
     }
 
     // ------------------------------------------------------------ smart fallback

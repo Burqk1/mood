@@ -436,6 +436,11 @@ impl App {
 
     /// One track row. Returns Play on double click / click on the number.
     fn track_row(&mut self, ui: &mut egui::Ui, i: usize, t: &TrackRow, current: &str, rc: &RowCtx) -> RowEv {
+        self.track_row_ex(ui, i, t, current, rc, 0.0)
+    }
+
+    /// [`Self::track_row`] leaving `reserve` px free left of the heart (search's "YouTube" chip).
+    fn track_row_ex(&mut self, ui: &mut egui::Ui, i: usize, t: &TrackRow, current: &str, rc: &RowCtx, reserve: f32) -> RowEv {
         let w = ui.available_width();
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), if rc.reorder { Sense::click_and_drag() } else { Sense::click() });
         if !ui.is_rect_visible(r) {
@@ -485,8 +490,8 @@ impl App {
         let url = t.image.clone();
         self.img(ui, &url, 96, art, 6.0);
         let x0 = art.right() + 14.0;
-        let usable = w - (x0 - r.left()) - 110.0;
-        let tw = usable * 0.56;
+        let usable = w - (x0 - r.left()) - 110.0 - reserve;
+        let tw = (w - (x0 - r.left()) - 110.0) * 0.56;
         if gone {
             ui.painter().rect_filled(art, 6.0, Color32::from_black_alpha(150));
         }
@@ -1402,7 +1407,9 @@ impl App {
             if !self.yt_ready() {
                 ui.label(egui::RichText::new("YouTube bağlantısını açmak için Ayarlar → Kaynaklar'dan YouTube'u aç ve anahtarı kaydet.").font(f_reg(15.0)).color(dim()));
             }
-            self.yt_search_section(ui, current);
+            if self.yt_search_section(ui, current, "YouTube") {
+                remember_search(&qt);
+            }
             return;
         }
         if qt.is_empty() {
@@ -1415,31 +1422,54 @@ impl App {
         }
         let Some((q, res)) = store.search.clone() else {
             drop(store);
-            ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));
-            self.yt_search_section(ui, current);
+            if !self.yt_ready() {
+                ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));
+            } else if self.yt_search_section(ui, current, "Şarkılar") {
+                remember_search(&qt);
+            }
             return;
         };
         let liked_s: std::collections::HashSet<String> = res.tracks.iter().filter(|t| store.liked_set.contains(&t.uri)).map(|t| t.uri.clone()).collect();
         let pls = store.playlists.clone();
         drop(store);
         let rc = RowCtx { liked: &liked_s, playlists: &pls, from_pl: None, reorder: false };
+        // YouTube joins the songs: same song = a "YouTube" chip on the Spotify
+        // row, other videos follow as their own rows
+        let yts = self.yt_songs(&q, &res.tracks);
+        let yt_extra = yts.as_ref().map_or(0, |s| s.extra.len());
         egui::ScrollArea::vertical().id_salt(("search", q.clone())).auto_shrink([false, false]).show(ui, |ui| {
-            if !res.tracks.is_empty() {
+            let yt_busy = yts.as_ref().is_some_and(|s| s.loading || !s.err.is_empty());
+            if !res.tracks.is_empty() || yt_extra > 0 || yt_busy {
                 section(ui, "Şarkılar");
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let reserve = if yts.as_ref().is_some_and(|s| s.any_alt()) { crate::yt_ui::YT_CHIP_W } else { 0.0 };
                 let mut play = None;
+                let mut yt_played = false;
                 for (i, t) in res.tracks.iter().enumerate() {
-                    if let RowEv::Play = self.track_row(ui, i, t, current, &rc) {
+                    let row = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ROW_H));
+                    if let RowEv::Play = self.track_row_ex(ui, i, t, current, &rc, reserve) {
                         play = Some(i);
                     }
+                    if let Some(v) = yts.as_ref().and_then(|s| s.alt.get(i)).and_then(Option::as_ref) {
+                        if ui.is_rect_visible(row) {
+                            yt_played |= self.yt_alt_chip(ui, row, i, v, current);
+                        }
+                    }
+                }
+                if let Some(s) = &yts {
+                    for (k, v) in s.extra.iter().enumerate() {
+                        yt_played |= self.yt_song_row(ui, res.tracks.len() + k, v, current);
+                    }
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    self.yt_songs_status(ui, s);
                 }
                 if let Some(i) = play {
                     remember_search(&q);
                     self.play_row(&res.tracks, i, None);
+                } else if yt_played {
+                    remember_search(&q);
                 }
             }
-            // YouTube right under the songs, not below every card grid
-            self.yt_search_section(ui, current);
             if !res.artists.is_empty() {
                 section(ui, "Sanatçılar");
                 self.card_grid(ui, "s-art", &res.artists, 10, "");
@@ -1452,7 +1482,7 @@ impl App {
                 section(ui, "Çalma listeleri");
                 self.card_grid(ui, "s-pl", &res.playlists, 10, "");
             }
-            if res.tracks.is_empty() && res.artists.is_empty() && res.albums.is_empty() && res.playlists.is_empty() {
+            if res.tracks.is_empty() && yt_extra == 0 && res.artists.is_empty() && res.albums.is_empty() && res.playlists.is_empty() {
                 ui.label(egui::RichText::new(format!("“{q}” için sonuç yok")).font(f_reg(15.0)).color(dim()));
             }
             ui.add_space(30.0);
