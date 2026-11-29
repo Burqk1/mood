@@ -37,6 +37,7 @@ mod views;
 mod webapi;
 mod youtube;
 mod yt_ui;
+mod yt_prefer;
 mod history;
 mod ytplayer;
 
@@ -646,7 +647,7 @@ impl eframe::App for App {
         self.yt_frame(&ctx, frame, &real);
         // what the UI shows: Soloist's state, or the YouTube track while it is current
         let yt_now = self.yt_now();
-        let disp = yt_now.as_ref().map(|t| self.yt_display(&real, t));
+        let disp = self.display_state(&real, yt_now.as_ref());
         let st: &soloist::State = disp.as_ref().unwrap_or(&real);
 
         // album art → ambient background + accent
@@ -773,8 +774,11 @@ impl eframe::App for App {
             }
         }
         self.tick_sleep(st);
+        // what stats and Last.fm record: a video as its parsed artist/title
+        let yt_listen = yt_now.as_ref().zip(disp.as_ref()).map(|(t, d)| App::yt_listen(d, t));
+        let listen = yt_listen.as_ref().unwrap_or(&real);
         if let Some(s) = self.stats.as_mut() {
-            s.tick(&real);
+            s.tick(listen);
         }
         if !self.mixes_started && self.api.store.lock().unwrap().logged_in {
             self.mixes_started = true;
@@ -793,8 +797,8 @@ impl eframe::App for App {
                 self.sys_vol = v;
             }
         }
-        match &real.track {
-            Some(t) => self.lastfm.update(&t.uri, &t.name, &t.artists, &t.album, t.duration_ms, real.playing(), real.position_ms()),
+        match &listen.track {
+            Some(t) => self.lastfm.update(&t.uri, &t.name, &t.artists, &t.album, t.duration_ms, listen.playing(), listen.position_ms()),
             None => self.lastfm.update("", "", "", "", 0.0, false, 0.0),
         }
         let modal = self.pop.is_some() || self.dialog.is_some();

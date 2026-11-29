@@ -31,6 +31,8 @@ pub struct Settings {
     pub youtube_key: String,
     /// Now Playing shows the YouTube player large (instead of the cover)
     pub yt_video_large: bool,
+    /// play a YouTube pick from Spotify when the same song is there
+    pub yt_prefer_spotify: bool,
 }
 
 // hand-written so the API key can't end up in a log via {:?}
@@ -51,13 +53,14 @@ impl std::fmt::Debug for Settings {
             .field("youtube_enabled", &self.youtube_enabled)
             .field("youtube_key", &if self.youtube_key.is_empty() { "" } else { "***" })
             .field("yt_video_large", &self.yt_video_large)
+            .field("yt_prefer_spotify", &self.yt_prefer_spotify)
             .finish()
     }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, xfade: 6.0, accent: None, profiles: Vec::new(), pinned: Vec::new(), youtube_enabled: false, youtube_key: String::new(), yt_video_large: true }
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, xfade: 6.0, accent: None, profiles: Vec::new(), pinned: Vec::new(), youtube_enabled: false, youtube_key: String::new(), yt_video_large: true, yt_prefer_spotify: true }
     }
 }
 
@@ -93,6 +96,7 @@ impl Settings {
             youtube_enabled: v["youtube_enabled"].as_bool().unwrap_or(d.youtube_enabled),
             youtube_key: v["youtube_key"].as_str().unwrap_or_default().trim().to_string(),
             yt_video_large: v["yt_video_large"].as_bool().unwrap_or(d.yt_video_large),
+            yt_prefer_spotify: v["yt_prefer_spotify"].as_bool().unwrap_or(d.yt_prefer_spotify),
             accent: v["accent"].as_array().filter(|a| a.len() == 3).map(|a| [a[0].as_f64().unwrap_or(0.5) as f32, a[1].as_f64().unwrap_or(0.5) as f32, a[2].as_f64().unwrap_or(0.5) as f32]),
         }
     }
@@ -112,6 +116,7 @@ impl Settings {
             "youtube_enabled": self.youtube_enabled,
             "youtube_key": self.youtube_key,
             "yt_video_large": self.yt_video_large,
+            "yt_prefer_spotify": self.yt_prefer_spotify,
             "accent": self.accent.map(|a| json!([a[0], a[1], a[2]])).unwrap_or(Value::Null),
         });
         let p = path();
