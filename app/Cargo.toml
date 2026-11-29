@@ -14,7 +14,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 sha2 = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Dwm", "Win32_UI_Controls"] }
 
 [profile.release]
 opt-level = 3

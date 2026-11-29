@@ -709,7 +709,7 @@ impl eframe::App for App {
         let (boxes, rads, art, queue, bar, side, main) = if let Some((art, card)) = mini_rects {
             (vec![[card.center().x, card.center().y, card.width() / 2.0, card.height() / 2.0]], vec![26.0], art, None, card, Rect::NOTHING, Rect::NOTHING)
         } else if np {
-            let queue = (rect.width() >= 1080.0).then(|| Rect::from_min_max(Pos2::new(rect.right() - 24.0 - 330.0, rect.top() + 24.0), Pos2::new(rect.right() - 24.0, rect.bottom() - 24.0)));
+            let queue = (rect.width() >= 1080.0).then(|| Rect::from_min_max(Pos2::new(rect.right() - 24.0 - 330.0, rect.top() + 52.0), Pos2::new(rect.right() - 24.0, rect.bottom() - 24.0)));
             let ca = Rect::from_min_max(rect.min, Pos2::new(queue.map_or(rect.right(), |q| q.left()), rect.bottom()));
             let bar = Rect::from_center_size(Pos2::new(ca.center().x, ca.bottom() - 28.0 - 54.0), Vec2::new((ca.width() - 96.0).min(780.0), 108.0));
             let avail_h = bar.top() - ca.top() - 110.0;
@@ -748,6 +748,7 @@ impl eframe::App for App {
             gl.lock().unwrap().paint(painter.gl(), &info, &frame, up);
         });
         ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
+        self.chrome_drag(ui, rect);
 
         if self.mini {
             if let Some((art, card)) = mini_rects {
@@ -763,6 +764,7 @@ impl eframe::App for App {
             self.player_bar(ui, &st, bar);
         }
 
+        self.chrome_controls(ui, rect);
         if self.palette.open && !self.mini {
             self.draw_palette(ui, pal_rect, &pal_items);
         }
@@ -806,6 +808,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Müzik")
+            .with_decorations(false)
             .with_inner_size([1380.0, 860.0])
             .with_min_inner_size([1040.0, 660.0])
             .with_icon(egui::IconData { rgba: extras::icon_rgba(), width: 64, height: 64 }),

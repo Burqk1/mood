@@ -228,6 +228,82 @@ impl App {
     }
 }
 
+// ---------------------------------------------------------------- custom title bar
+
+pub const I_MIN: &str = "\u{E921}";
+pub const I_MAX: &str = "\u{E922}";
+pub const I_RESTORE: &str = "\u{E923}";
+pub const I_CLOSE: &str = "\u{E8BB}";
+
+impl App {
+    /// Drag strip at the top (registered before the page so page widgets win).
+    pub(crate) fn chrome_drag(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let ctx = ui.ctx().clone();
+        let h = if self.mini { 40.0 } else { 44.0 };
+        let strip = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + h));
+        let resp = ui.interact(strip, egui::Id::new("chrome-drag"), Sense::click_and_drag());
+        if resp.drag_started() {
+            ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+        }
+        if resp.double_clicked() && !self.mini {
+            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+        }
+    }
+
+    /// Window buttons and resize edges (registered last so they win).
+    pub(crate) fn chrome_controls(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let ctx = ui.ctx().clone();
+        let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let (bw, bh) = (44.0, 30.0);
+        let buttons: Vec<(&str, &str)> = if self.mini { vec![("min", I_MIN), ("close", I_CLOSE)] } else { vec![("min", I_MIN), ("max", if max { I_RESTORE } else { I_MAX }), ("close", I_CLOSE)] };
+        let n = buttons.len() as f32;
+        let x0 = if self.mini { rect.left() + 18.0 } else { rect.right() - 10.0 - n * bw };
+        for (i, (k, g)) in buttons.iter().enumerate() {
+            let r = Rect::from_min_size(Pos2::new(x0 + i as f32 * bw, rect.top() + 8.0), Vec2::new(bw - 4.0, bh));
+            let resp = ui.interact(r, egui::Id::new(("chrome", *k)), Sense::click());
+            if resp.hovered() {
+                let bg = if *k == "close" { Color32::from_rgb(220, 50, 60) } else { Color32::from_white_alpha(34) };
+                ui.painter().rect_filled(r, 9.0, bg);
+            }
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, *g, f_icon(10.0), if resp.hovered() { WHITE } else { dim() });
+            if resp.clicked() {
+                match *k {
+                    "min" => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+                    "max" => ctx.send_viewport_cmd(ViewportCommand::Maximized(!max)),
+                    _ => ctx.send_viewport_cmd(ViewportCommand::Close),
+                }
+            }
+        }
+        if max {
+            return;
+        }
+        // resize edges and corners
+        use egui::{CursorIcon as C, ResizeDirection as D};
+        let e = 6.0;
+        let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let zones = [
+            (Rect::from_min_max(Pos2::new(l + e, t), Pos2::new(r - e, t + e)), D::North, C::ResizeNorth),
+            (Rect::from_min_max(Pos2::new(l + e, b - e), Pos2::new(r - e, b)), D::South, C::ResizeSouth),
+            (Rect::from_min_max(Pos2::new(l, t + e), Pos2::new(l + e, b - e)), D::West, C::ResizeWest),
+            (Rect::from_min_max(Pos2::new(r - e, t + e), Pos2::new(r, b - e)), D::East, C::ResizeEast),
+            (Rect::from_min_max(Pos2::new(l, t), Pos2::new(l + e * 2.0, t + e * 2.0)), D::NorthWest, C::ResizeNorthWest),
+            (Rect::from_min_max(Pos2::new(r - e * 2.0, t), Pos2::new(r, t + e * 2.0)), D::NorthEast, C::ResizeNorthEast),
+            (Rect::from_min_max(Pos2::new(l, b - e * 2.0), Pos2::new(l + e * 2.0, b)), D::SouthWest, C::ResizeSouthWest),
+            (Rect::from_min_max(Pos2::new(r - e * 2.0, b - e * 2.0), Pos2::new(r, b)), D::SouthEast, C::ResizeSouthEast),
+        ];
+        for (i, (z, d, c)) in zones.into_iter().enumerate() {
+            let resp = ui.interact(z, egui::Id::new(("resize", i)), Sense::drag());
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(c);
+            }
+            if resp.drag_started() {
+                ctx.send_viewport_cmd(ViewportCommand::BeginResize(d));
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- window chrome
 
 /// Our top-level window (by process id and title).
@@ -264,6 +340,11 @@ pub fn dark_titlebar() -> bool {
         DwmSetWindowAttribute(h, 20, &on as *const i32 as *const _, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
         let caption: u32 = 0x0018_1214; // COLORREF 0x00BBGGRR
         DwmSetWindowAttribute(h, 35, &caption as *const u32 as *const _, 4); // DWMWA_CAPTION_COLOR
+        // frameless window: keep Windows 11 rounded corners and the drop shadow
+        let round: i32 = 2; // DWMWCP_ROUND
+        DwmSetWindowAttribute(h, 33, &round as *const i32 as *const _, 4); // DWMWA_WINDOW_CORNER_PREFERENCE
+        let m = windows_sys::Win32::UI::Controls::MARGINS { cxLeftWidth: 1, cxRightWidth: 1, cyTopHeight: 1, cyBottomHeight: 1 };
+        windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(h, &m);
     }
     true
 }
