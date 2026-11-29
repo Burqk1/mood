@@ -122,7 +122,111 @@ struct YtKeyUi {
     peeked: bool,
 }
 
+/// UI state of the Last.fm key row (egui temp memory, never saved).
+#[derive(Clone, Default)]
+struct LfmKeyUi {
+    draft: String,
+    editing: bool,
+    test: TestSlot,
+    msg: String,
+}
+
 impl App {
+    /// Last.fm in KAYNAKLAR: one API key is enough for genre and similar-song
+    /// mixes (no secret, no browser step). Scrobbling stays an optional
+    /// second step on the Kurulum page.
+    fn lastfm_rows(&mut self, ui: &mut egui::Ui, accent: Color32) {
+        let id = egui::Id::new("lfm-key-ui");
+        let mut k: LfmKeyUi = ui.data_mut(|d| d.get_temp::<LfmKeyUi>(id)).unwrap_or_default();
+        let has_key = self.lastfm.api_key().is_some();
+        let editing = k.editing || !has_key;
+        let test = k.test.lock().unwrap().clone();
+        let hint = match &test {
+            Some(None) => "Deneniyor…".to_string(),
+            Some(Some(Ok(()))) => "Anahtar çalışıyor · türe göre karışımlar açık".to_string(),
+            Some(Some(Err(e))) => e.clone(),
+            None if !k.msg.is_empty() => k.msg.clone(),
+            None if has_key && !editing => "Türe göre ve benzer şarkı karışımları açık".to_string(),
+            None => "Türe göre karışımlar için ücretsiz bir API anahtarı yeter".to_string(),
+        };
+        let r = info_row(ui, "Last.fm", &hint);
+        if matches!(test, Some(Some(Ok(())))) {
+            let hw = wrapped(ui, &hint, f_reg(12.5), dim(), 400.0, 1).size().x;
+            ui.painter().text(Pos2::new(r.left() + 14.0 + hw + 10.0, r.top() + 41.0), Align2::LEFT_CENTER, crate::menus::I_CHECK, f_icon(11.0), accent);
+        }
+        let by = r.top() + 4.0;
+        let mut run_test: Option<String> = None;
+        if !editing {
+            let b3 = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 84.0, by), Vec2::new(84.0, 30.0));
+            let b2 = Rect::from_min_size(Pos2::new(b3.left() - 8.0 - 110.0, by), Vec2::new(110.0, 30.0));
+            let b1 = Rect::from_min_size(Pos2::new(b2.left() - 8.0 - 88.0, by), Vec2::new(88.0, 30.0));
+            ui.painter().text(Pos2::new(b1.left() - 12.0, b1.center().y), Align2::RIGHT_CENTER, "••••••••", f_mono(13.0), dim());
+            if pill_btn(ui, "lfm-test", b1, crate::menus::I_REFRESH, "Dene", None) && !matches!(test, Some(None)) {
+                run_test = self.lastfm.api_key();
+            }
+            if pill_btn(ui, "lfm-edit", b2, crate::menus::I_EDIT, "Değiştir", None) {
+                k = LfmKeyUi { editing: true, ..Default::default() };
+            }
+            if pill_btn(ui, "lfm-del", b3, crate::menus::I_DELETE, "Sil", None) {
+                // (also ends scrobbling: the login belongs to this key)
+                self.lastfm.set_api_key("");
+                k = LfmKeyUi { msg: "Anahtar silindi".into(), ..Default::default() };
+            }
+        } else {
+            let b2 = Rect::from_min_size(Pos2::new(r.right() - 14.0 - 96.0, by), Vec2::new(96.0, 30.0));
+            let b1 = Rect::from_min_size(Pos2::new(b2.left() - 8.0 - 128.0, by), Vec2::new(128.0, 30.0));
+            let field = Rect::from_min_max(Pos2::new(b1.left() - 8.0 - 230.0, by), Pos2::new(b1.left() - 8.0, by + 30.0));
+            ui.painter().rect_filled(field, 16.0, Color32::from_white_alpha(24));
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field.shrink2(Vec2::new(14.0, 6.0))));
+            let resp = child.add(egui::TextEdit::singleline(&mut k.draft).hint_text("API key (Ctrl+V)").password(true).font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if pill_btn(ui, "lfm-get", b1, crate::menus::I_LINK, "Anahtar al ↗", None) {
+                crate::webapi::open_browser("https://www.last.fm/api/account/create");
+                k.msg = "Last.fm'de giriş yap, formu doldur, “API key”i kopyalayıp buraya yapıştır".into();
+            }
+            if pill_btn(ui, "lfm-save", b2, crate::menus::I_CHECK, "Kaydet", Some(accent)) || enter {
+                let d = k.draft.trim().to_string();
+                if d.is_empty() {
+                    k.msg = "Önce anahtarı yapıştır".into();
+                } else if !crate::lastfm::looks_like_key(&d) {
+                    k.msg = "Last.fm API anahtarı 32 karakterlik bir kod olur (“Shared secret” değil)".into();
+                } else {
+                    self.lastfm.set_api_key(&d);
+                    k = LfmKeyUi::default();
+                    // saved: check it right away (one cheap read call)
+                    run_test = Some(d);
+                }
+            }
+        }
+        if let Some(key) = run_test {
+            let slot = k.test.clone();
+            *slot.lock().unwrap() = Some(None);
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let res = crate::lastfm::test_key(&key);
+                *slot.lock().unwrap() = Some(Some(res));
+                ctx.request_repaint();
+            });
+        }
+        ui.data_mut(|d| d.insert_temp(id, k));
+
+        // step two, optional: scrobbling (needs the shared secret + a browser login)
+        if self.lastfm.api_key().is_some() {
+            let (txt, hint) = match self.lastfm.status() {
+                crate::lastfm::LfmStatus::Connected(u) => (format!("Bağlı: {u}"), "Dinlediklerin Last.fm profiline işleniyor".to_string()),
+                crate::lastfm::LfmStatus::Off if self.lastfm.has_session() => ("Duraklatıldı".into(), "Dinlediklerin şu an işlenmiyor".to_string()),
+                crate::lastfm::LfmStatus::Authorizing => ("Onay bekleniyor".into(), "Tarayıcıda Last.fm iznini onayla".to_string()),
+                crate::lastfm::LfmStatus::Error(e) => ("Hata".into(), e),
+                _ => ("Kur".into(), "İsteğe bağlı · shared secret ve tarayıcıda bir onay gerekir".to_string()),
+            };
+            let (r, resp) = row(ui, "lfm-scrobble", "Dinlediklerini Last.fm'e işle", &hint);
+            trailing(ui, r, &txt);
+            if resp.clicked() {
+                self.acts.push(Act::Go(View::Setup));
+            }
+        }
+    }
+
     fn sources_section(&mut self, ui: &mut egui::Ui, st: &soloist::State, accent: Color32) {
         section(ui, "KAYNAKLAR");
         // Spotify: status only
@@ -250,6 +354,7 @@ impl App {
 
             // ---------------------------------------------------------- sources
             self.sources_section(ui, st, accent);
+            self.lastfm_rows(ui, accent);
 
             // ---------------------------------------------------------- look
             section(ui, "GÖRÜNÜM");
@@ -399,17 +504,7 @@ impl App {
             if resp.clicked() {
                 acts.push(PA::Discord);
             }
-            let lfm = match self.lastfm.status() {
-                crate::lastfm::LfmStatus::Connected(u) => format!("Bağlı: {u}"),
-                crate::lastfm::LfmStatus::Authorizing => "Onay bekleniyor".into(),
-                crate::lastfm::LfmStatus::Error(_) => "Hata".into(),
-                _ => "Kurulmadı".into(),
-            };
-            let (r, resp) = row(ui, "lfm", "Last.fm", "");
-            trailing(ui, r, &lfm);
-            if resp.clicked() {
-                acts.push(PA::Go(View::Setup));
-            }
+            // (Last.fm is under KAYNAKLAR)
             let (r, resp) = row(ui, "setup", "Soloist, API anahtarı ve Spotify hesabı", if st.connected { "Soloist çalışıyor" } else { "Soloist'e bağlanılamıyor" });
             trailing(ui, r, "Kurulum");
             if resp.clicked() {

@@ -1,4 +1,6 @@
-//! Last.fm scrobbling (desktop auth flow, own API key + shared secret).
+//! Last.fm: the user's own API key (enough for genre / similar-song mixes,
+//! set in Settings → Kaynaklar) and, optionally, scrobbling on top of it
+//! (desktop auth flow, needs the shared secret too; Kurulum page).
 //!
 //! - Credentials/session: `%APPDATA%\muzik\lastfm.json` {key, secret, session, username, enabled}
 //! - Failed scrobbles:    `%APPDATA%\muzik\lastfm_queue.json` (flushed in batches of 50)
@@ -14,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
 const AUTH_URL: &str = "https://www.last.fm/api/auth/";
-const USER_AGENT: &str = "Mood/0.6";
+const USER_AGENT: &str = "Mood/0.7";
 const BATCH: usize = 50;
 const QUEUE_CAP: usize = 3000;
 
@@ -164,9 +166,32 @@ impl LastFm {
         self.enabled.load(Ordering::Relaxed)
     }
 
-    /// The user's own API key (read-only endpoints need nothing else).
+    /// The user's own API key (read-only endpoints need nothing else), from
+    /// either path: saved on its own (Kaynaklar) or with a scrobbling login.
     pub fn api_key(&self) -> Option<String> {
         self.shared.lock().ok().map(|s| s.creds.key.clone()).filter(|k| !k.trim().is_empty())
+    }
+
+    /// True when scrobbling is logged in (has a session).
+    pub fn has_session(&self) -> bool {
+        self.shared.lock().map(|s| !s.creds.session.is_empty()).unwrap_or(false)
+    }
+
+    /// Saves just the API key (no secret, no browser step). A different key
+    /// ends a scrobbling login made with the old one; an empty one removes it.
+    pub fn set_api_key(&self, key: &str) {
+        let key = key.trim().to_string();
+        let creds = if let Ok(mut s) = self.shared.lock() {
+            if s.creds.key != key {
+                self.auth_gen.fetch_add(1, Ordering::SeqCst); // cancel a pending login
+                s.creds = Creds { key, ..Creds::default() };
+                s.status = LfmStatus::NeedsKey;
+            }
+            s.creds.clone()
+        } else {
+            return;
+        };
+        save_config(&creds, self.enabled());
     }
 
     /// Call every frame / player tick. O(1).
@@ -332,6 +357,40 @@ fn session_invalid(shared: &Arc<Mutex<Shared>>, enabled: &Arc<AtomicBool>) {
         return;
     };
     save_config(&creds, enabled.load(Ordering::Relaxed));
+}
+
+/// A Last.fm API key looks like 32 hex digits.
+pub fn looks_like_key(s: &str) -> bool {
+    let s = s.trim();
+    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Checks a key with one cheap read call (`tag.getInfo` of a known tag).
+/// Blocking: call it off the UI thread. The key never appears in the message.
+pub fn test_key(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("Önce anahtarı yapıştır".into());
+    }
+    let url = format!("{API_URL}?method=tag.getinfo&tag=rock&api_key={}&format=json", enc(key));
+    let agent = ureq::AgentBuilder::new().user_agent(USER_AGENT).timeout(Duration::from_secs(15)).build();
+    let v: Value = match agent.get(&url).call() {
+        Ok(r) => r.into_json().map_err(|_| "Last.fm'den anlaşılmayan bir yanıt geldi".to_string())?,
+        Err(ureq::Error::Status(code, r)) => match r.into_json::<Value>() {
+            Ok(v) if v.get("error").is_some() => v,
+            _ => return Err(format!("Last.fm şu an yanıt vermiyor (HTTP {code}), sonra yine dene")),
+        },
+        Err(_) => return Err("Last.fm'e ulaşılamadı, internet bağlantını kontrol et".into()),
+    };
+    match v.get("error").and_then(|e| e.as_i64()) {
+        None if v.get("tag").is_some() => Ok(()),
+        None => Err("Last.fm'den anlaşılmayan bir yanıt geldi".into()),
+        Some(10) => Err("Last.fm bu anahtarı tanımadı; doğru kopyaladığından emin ol".into()),
+        Some(26) => Err("Bu anahtar Last.fm tarafından askıya alınmış".into()),
+        Some(29) => Err("Last.fm çok sık istek aldı, biraz sonra yine dene".into()),
+        Some(8 | 11 | 16) => Err("Last.fm şu an yanıt vermiyor, sonra yine dene".into()),
+        Some(c) => Err(format!("Last.fm hatası {c}")),
+    }
 }
 
 // ---------------------------------------------------------------- auth
@@ -564,6 +623,15 @@ mod tests {
             ("format".to_string(), "json".to_string()),
         ];
         assert_eq!(sign(&p, "S"), md5_hex(b"api_keyKmethodauth.getTokenS"));
+    }
+
+    #[test]
+    fn key_shape() {
+        assert!(looks_like_key("0123456789abcdef0123456789ABCDEF"));
+        assert!(looks_like_key("  0123456789abcdef0123456789abcdef 
+"));
+        assert!(!looks_like_key("0123456789abcdef"));
+        assert!(!looks_like_key("0123456789abcdef0123456789abcdeg"));
     }
 
     #[test]

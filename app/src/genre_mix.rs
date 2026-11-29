@@ -41,7 +41,7 @@ const MAX_RUN: usize = 2;
 /// parallel Spotify searches while resolving
 const RESOLVE_PAR: usize = 6;
 
-pub const HINT: &str = "Türe göre karışım için Ayarlar'dan Last.fm'i bağla";
+pub const HINT: &str = "Türe göre karışım için Ayarlar → Kaynaklar'a Last.fm anahtarını ekle";
 
 // ---------------------------------------------------------------- public types
 

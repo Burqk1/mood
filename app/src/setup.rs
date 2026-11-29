@@ -226,7 +226,8 @@ impl App {
                 crate::lastfm::LfmStatus::Connected(u) => format!("Bağlı: {u} · dinlediklerin Last.fm'e işleniyor{}", if self.lastfm.enabled() { "" } else { " (duraklatıldı)" }),
                 crate::lastfm::LfmStatus::Authorizing => "Tarayıcıda Last.fm iznini onayla…".to_string(),
                 crate::lastfm::LfmStatus::Error(e) => format!("Hata: {e}"),
-                _ => "last.fm/api/account/create adresinden bir API hesabı aç, API key ve shared secret'ı buraya gir.".to_string(),
+                _ if self.lastfm.api_key().is_some() => "Türe göre karışımlar için kayıtlı anahtarın yeter. Dinlediklerini Last.fm'e de işlemek istersen aynı API hesabının shared secret'ını gir ve tarayıcıda onayla.".to_string(),
+                _ => "Türe göre karışımlar için Ayarlar → Kaynaklar'daki API anahtarı yeter. Dinlediklerini Last.fm'e de işlemek istersen last.fm/api/account/create adresinden aldığın API key ve shared secret'ı buraya gir.".to_string(),
             };
             para(ui, &line);
             let (r, _) = ui.allocate_exact_size(Vec2::new(760.0f32.min(ui.available_width()), 46.0), Sense::hover());
@@ -241,13 +242,23 @@ impl App {
                     self.lastfm.set_enabled(!on);
                 }
             } else {
+                // the key saved in Settings → Kaynaklar fills in once: only the secret is new
+                let pre = egui::Id::new("lfm-key-prefill");
+                if !ui.data(|d| d.get_temp::<bool>(pre).unwrap_or(false)) {
+                    ui.data_mut(|d| d.insert_temp(pre, true));
+                    if self.lfm_key.is_empty() {
+                        if let Some(k) = self.lastfm.api_key() {
+                            self.lfm_key = k;
+                        }
+                    }
+                }
                 let fw = ((r.width() - 38.0 - 130.0 - 20.0) / 2.0).max(150.0);
                 let f1 = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top() + 4.0), Vec2::new(fw, 38.0));
                 let f2 = Rect::from_min_size(Pos2::new(f1.right() + 10.0, f1.top()), Vec2::new(fw, 38.0));
                 for (f, text, hint) in [(f1, &mut self.lfm_key, "API key"), (f2, &mut self.lfm_secret, "Shared secret")] {
                     ui.painter().rect_filled(f, 19.0, Color32::from_white_alpha(24));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(f.shrink2(Vec2::new(16.0, 10.0))));
-                    child.add(egui::TextEdit::singleline(text).hint_text(hint).password(hint == "Shared secret").font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
+                    child.add(egui::TextEdit::singleline(text).hint_text(hint).password(true).font(f_mono(13.0)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
                 }
                 let b = Rect::from_min_size(Pos2::new(f2.right() + 10.0, f1.top()), Vec2::new(130.0, 38.0));
                 let ok = self.lfm_key.trim().len() == 32 && self.lfm_secret.trim().len() == 32;
