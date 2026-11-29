@@ -84,6 +84,9 @@ pub struct State {
     /// bumped on every event that can change track, queue, context or options
     /// (the router re-syncs only then)
     pub rev: u64,
+    /// Spotify does not offer repeat for the current playback (no
+    /// `set_repeat` in `available_actions`): Mood repeats by itself then
+    pub no_repeat: bool,
 }
 
 pub fn now_ms() -> f64 {
@@ -106,6 +109,9 @@ impl State {
 pub struct Engine {
     pub state: Arc<Mutex<State>>,
     tx: Sender<Value>,
+    /// Mood repeats the current track itself (Spotify refused repeat): the
+    /// DJ must not fade it out at its end
+    pub mood_repeat_one: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Engine {
@@ -262,7 +268,7 @@ pub fn start(ctx: egui::Context) -> Engine {
     let (tx, rx) = channel::<Value>();
     let st = state.clone();
     std::thread::spawn(move || run(st, rx, ctx));
-    Engine { state, tx }
+    Engine { state, tx, mood_repeat_one: Arc::default() }
 }
 
 fn run(state: Arc<Mutex<State>>, rx: Receiver<Value>, ctx: egui::Context) {
@@ -452,6 +458,9 @@ fn apply(s: &mut State, v: &Value) {
             }
             s.is_active = v["is_active"].as_bool().unwrap_or(s.is_active);
             apply_options(s, &v["options"]);
+            if let Some(a) = v["available_actions"].as_object() {
+                s.no_repeat = !a.contains_key("set_repeat");
+            }
         }
         "track_changed" => {
             s.track = track_of(&v["item"]);

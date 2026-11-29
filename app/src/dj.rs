@@ -817,6 +817,7 @@ struct Snap {
 }
 
 fn snap(engine: &Engine) -> Snap {
+    let mood_one = engine.mood_repeat_one.load(std::sync::atomic::Ordering::Relaxed);
     let s = lock(&engine.state);
     Snap {
         connected: s.connected,
@@ -826,7 +827,7 @@ fn snap(engine: &Engine) -> Snap {
         playing: s.playing(),
         pos: s.position_ms(),
         vol: s.volume,
-        repeat_one: s.repeat == "track",
+        repeat_one: s.repeat == "track" || mood_one,
     }
 }
 

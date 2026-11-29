@@ -107,6 +107,8 @@ pub struct Queue {
     cur: String,
     /// which engine has the current track
     pub now: Now,
+    /// Spotify refuses repeat for what it plays now (see `State::no_repeat`)
+    pub sp_locked: bool,
 }
 
 /// Which engine plays the current track.
@@ -214,6 +216,12 @@ impl Queue {
     /// Soloist's own behaviour.
     pub fn mixed(&self) -> bool {
         self.is_yt() || self.items.iter().chain(self.next_up.iter()).any(|t| !t.is(SourceKind::Spotify))
+    }
+
+    /// Mood applies repeat itself: mixed lists, and playback Spotify will
+    /// not repeat.
+    pub fn own_repeat(&self) -> bool {
+        self.mixed() || self.sp_locked
     }
 
     /// Start of the part of the list Mood holds (Soloist has the group before it).
@@ -360,6 +368,7 @@ impl Queue {
             _ => self.context = Some((st.context_uri.clone(), st.context.clone())),
         }
         self.shuffle = st.shuffle;
+        self.sp_locked = st.no_repeat;
         if self.seen_repeat != st.repeat {
             self.seen_repeat = st.repeat.clone();
             // (what Mood sent coming back is not a change; anything else is,
@@ -404,7 +413,7 @@ impl Queue {
         }
         // repeat of a mixed list: after its last Spotify group, from the top
         // (Soloist was told "off" so it does not loop its group alone)
-        if gend == self.items.len() && self.items.len() > 1 && at_last && only_auto && (finished || autoplayed) && self.repeat == "context" && self.mixed() {
+        if gend == self.items.len() && (self.items.len() > 1 || self.sp_locked) && at_last && only_auto && (finished || autoplayed) && self.repeat == "context" && self.own_repeat() {
             self.cur = cur.to_string();
             return Some(Handover::Run(0));
         }
@@ -565,6 +574,8 @@ struct Inner {
     dj: Option<crate::dj::Dj>,
     /// id of the non-Spotify track the DJ was last told comes next
     next_other: Option<TrackId>,
+    /// last Mood-side repeat-one seek (Spotify refused repeat)
+    looped: Instant,
 }
 
 /// Decides which engine plays what. Cheap to clone (shared handle).
@@ -581,17 +592,17 @@ pub struct Router {
 impl Router {
     pub fn new(api: Arc<Api>, engine: Engine) -> Router {
         let q = Queue { repeat: "off".into(), ..Default::default() };
-        let inner = Inner { q, rev: u64::MAX, pending: None, snap: Arc::default(), yt_cmds: Vec::new(), then: None, yt_since: Instant::now(), dj: None, next_other: None };
+        let inner = Inner { q, rev: u64::MAX, pending: None, snap: Arc::default(), yt_cmds: Vec::new(), then: None, yt_since: Instant::now(), dj: None, next_other: None, looped: Instant::now() };
         Router { inner: Arc::new(Mutex::new(inner)), api, engine, ctx: Arc::default(), mixed: Arc::default() }
     }
 
     /// Shuffle / repeat as Mood applies them, when the list is mixed
     /// (None for Spotify-only lists: Soloist's own state is the truth).
     pub fn modes(&self) -> Option<(bool, String)> {
-        if !self.mixed.load(std::sync::atomic::Ordering::Relaxed) {
+        let g = self.inner.lock().unwrap();
+        if !g.q.own_repeat() {
             return None;
         }
-        let g = self.inner.lock().unwrap();
         Some((g.q.shuffle, g.q.repeat.clone()))
     }
 
@@ -957,6 +968,17 @@ impl Router {
     /// Soloist reported something new (`State::rev`).
     pub fn sync(&self, st: &State) {
         let mut g = self.inner.lock().unwrap();
+        let mood_one = g.q.sp_locked && g.q.repeat == "track";
+        if self.engine.mood_repeat_one.load(std::sync::atomic::Ordering::Relaxed) != mood_one {
+            self.engine.mood_repeat_one.store(mood_one, std::sync::atomic::Ordering::Relaxed);
+        }
+        if mood_one && !g.q.is_yt() && st.playing() {
+            let dur = st.track.as_ref().map_or(0.0, |t| t.duration_ms);
+            if dur > 5000.0 && st.position_ms() >= dur - 900.0 && g.looped.elapsed() > Duration::from_secs(3) {
+                g.looped = Instant::now();
+                self.engine.cmd_with("seek", serde_json::json!({"position_ms": 0}));
+            }
+        }
         if st.rev == g.rev && g.pending.is_none() {
             return;
         }
