@@ -889,14 +889,14 @@ impl App {
             if let Some(t) = &st.track {
                 rows.push((t.name.clone(), t.artists.clone(), if t.cover_small.is_empty() { t.cover_large.clone() } else { t.cover_small.clone() }, true));
             }
-            for q in &st.upcoming {
-                let img = q.row.as_ref().map(|r| r.image.clone()).unwrap_or_default();
-                rows.push((q.name.clone(), q.artists.clone(), img, false));
+            let up = self.router.upcoming();
+            for q in up.iter() {
+                rows.push((q.track.title.clone(), q.artists.clone(), q.track.image.clone(), false));
             }
             if rows.is_empty() {
                 ui.label(egui::RichText::new("Sırada bir şey yok. Jam başlayınca şarkılar burada görünür.").font(f_reg(14.0)).color(dim()));
             }
-            let added: Vec<bool> = std::iter::once(false).take(st.track.is_some() as usize).chain(st.upcoming.iter().map(|q| q.source == "queue")).collect();
+            let added: Vec<bool> = std::iter::once(false).take(st.track.is_some() as usize).chain(up.iter().map(|q| q.user)).collect();
             for (i, (name, artists, img, now)) in rows.iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(w.min(760.0), 54.0), Sense::hover());
                 if *now {

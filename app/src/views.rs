@@ -608,7 +608,7 @@ impl App {
             return;
         }
         // starting a specific song plays the list in order from there
-        self.engine.cmd_with("set_shuffle", json!({"enabled": false}));
+        self.router.set_shuffle(false);
         match ctx_uri {
             Some(c) if !c.is_empty() => self.acts.push(Act::PlayCtx(c.to_string(), Some(rows[i].uri.clone()))),
             _ => {
@@ -942,7 +942,7 @@ impl App {
             if ctx_playing {
                 self.engine.cmd("pause");
             } else {
-                self.engine.cmd_with("set_shuffle", json!({"enabled": false}));
+                self.router.set_shuffle(false);
                 if self.liked_order.is_empty() {
                     self.acts.push(Act::PlayCtx(ctx.clone(), None));
                 } else {
@@ -952,7 +952,7 @@ impl App {
             }
         }
         if shuffle {
-            self.engine.cmd_with("set_shuffle", json!({"enabled": true}));
+            self.router.set_shuffle(true);
             self.acts.push(Act::PlayCtx(ctx.clone(), None));
         }
         if let Some(e) = store.errors.get("liked") {
@@ -1197,12 +1197,12 @@ impl App {
             if ctx_playing {
                 self.engine.cmd("pause");
             } else {
-                self.engine.cmd_with("set_shuffle", json!({"enabled": false}));
+                self.router.set_shuffle(false);
                 self.acts.push(Act::PlayCtx(page.uri.clone(), None));
             }
         }
         if shuffle {
-            self.engine.cmd_with("set_shuffle", json!({"enabled": true}));
+            self.router.set_shuffle(true);
             self.acts.push(Act::PlayCtx(page.uri.clone(), None));
         }
         if !page.note.is_empty() && !(kind == Kind::Playlist && page.tracks.is_empty()) {

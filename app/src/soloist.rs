@@ -81,6 +81,9 @@ pub struct State {
     /// transfer to us has finished (otherwise the transferred paused state
     /// overrides it a few seconds later)
     pub pending_play: Option<f64>,
+    /// bumped on every event that can change track, queue, context or options
+    /// (the router re-syncs only then)
+    pub rev: u64,
 }
 
 pub fn now_ms() -> f64 {
@@ -428,7 +431,11 @@ fn apply_options(s: &mut State, o: &Value) {
 }
 
 fn apply(s: &mut State, v: &Value) {
-    match v["type"].as_str().unwrap_or("") {
+    let kind = v["type"].as_str().unwrap_or("");
+    if matches!(kind, "auth_state" | "playback_state" | "track_changed" | "playback_changed" | "context_changed" | "options_changed" | "queue_changed") {
+        s.rev = s.rev.wrapping_add(1);
+    }
+    match kind {
         "auth_state" => {
             s.logged_in = v["logged_in"].as_bool().unwrap_or(false);
             s.is_active = v["is_active"].as_bool().unwrap_or(false);

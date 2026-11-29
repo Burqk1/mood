@@ -86,8 +86,8 @@ impl App {
         match k {
             PalKind::Go(v) => self.go(v),
             PalKind::Mini => self.set_mini(true),
-            PalKind::PlayCtx(c) => self.api.play_context(c, None),
-            PalKind::PlayTrack(c, u) => self.api.play_context(c, Some(u)),
+            PalKind::PlayCtx(c) => self.router.play_context(c, None),
+            PalKind::PlayTrack(c, u) => self.router.play_context(c, Some(u)),
             PalKind::SearchSpotify(q) => {
                 self.search_text = q;
                 self.search_due = Some(Instant::now());
