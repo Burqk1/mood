@@ -14,6 +14,7 @@ mod glass;
 mod images;
 mod lastfm;
 mod lyrics;
+mod matcher;
 mod menus;
 mod player;
 mod sidebar;
@@ -32,6 +33,7 @@ mod stats;
 mod tray;
 mod views;
 mod webapi;
+mod youtube;
 
 use eframe::egui::{self, Align2, Color32, FontFamily, FontId, Key, Pos2, Rect, Sense, Vec2};
 use eframe::egui_glow;
