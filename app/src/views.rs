@@ -661,8 +661,8 @@ impl App {
     /// Big page header: artwork, type, title, subtitle, play + shuffle.
     /// Returns (play clicked, shuffle clicked, play button centre).
     fn header(&mut self, ui: &mut egui::Ui, image: Option<&str>, round: bool, kind: &str, title: &str, sub: &str, is_ctx_playing: bool) -> (bool, bool, Pos2) {
-        let w = ui.available_width();
-        // scrolled down → compact sticky bar so more rows fit (like Spotify)
+        // scrolled down → compact sticky bar so more rows fit (animated like Spotify)
+        let mut t = 0.0f32;
         if let Some(salt) = self.hdr_salt.take() {
             let sid = ui.make_persistent_id(egui::IdSalt::new(salt.as_str()));
             let off = egui::scroll_area::State::load(ui.ctx(), sid).map(|s| s.offset().y).unwrap_or(0.0);
@@ -674,24 +674,51 @@ impl App {
                 col = false;
             }
             ui.ctx().data_mut(|d| d.insert_temp(key, col));
-            if col {
-                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
-                let cy = r.center().y;
-                let play = play_btn(ui, &format!("hdr-c-{title}"), Pos2::new(r.left() + 24.0, cy), 22.0, rgb(self.accent), is_ctx_playing);
-                let art = Rect::from_min_size(Pos2::new(r.left() + 60.0, cy - 22.0), Vec2::splat(44.0));
-                match image {
-                    Some(url) => {
-                        let url = url.to_string();
-                        self.img(ui, &url, 96, art, if round { 22.0 } else { 6.0 });
-                    }
-                    None => self.liked_art(ui, art, 6.0),
-                }
-                let g = wrapped(ui, title, f_serif(28.0), WHITE, (r.right() - 430.0 - art.right()).max(120.0), 1);
-                ui.painter().galley(Pos2::new(art.right() + 14.0, cy - g.size().y / 2.0), g, WHITE);
-                ui.painter().line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, Color32::from_white_alpha(18)));
-                return (play, false, Pos2::new(r.right() - 416.0, cy));
-            }
+            t = ui.ctx().animate_bool_with_time(key.with("anim"), col, 0.24);
         }
+        if t <= 0.001 {
+            return self.header_full(ui, image, round, kind, title, sub, is_ctx_playing);
+        }
+        if t >= 0.999 {
+            return self.header_compact(ui, image, round, title, is_ctx_playing);
+        }
+        let e = t * t * (3.0 - 2.0 * t);
+        let w = ui.available_width();
+        let h = 220.0 + (64.0 - 220.0) * e;
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+        let clip = r.intersect(ui.clip_rect());
+        let mut full = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(r.min - Vec2::new(0.0, 40.0 * e), Vec2::new(w, 220.0))));
+        full.set_clip_rect(clip);
+        full.multiply_opacity((1.0 - e * 1.7).max(0.0));
+        let a = self.header_full(&mut full, image, round, kind, title, sub, is_ctx_playing);
+        let mut comp = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_size(Pos2::new(r.left(), r.bottom() - 64.0), Vec2::new(w, 64.0))));
+        comp.set_clip_rect(clip);
+        comp.multiply_opacity(((e - 0.35) / 0.65).clamp(0.0, 1.0));
+        let b = self.header_compact(&mut comp, image, round, title, is_ctx_playing);
+        if e < 0.5 { (a.0 || b.0, a.1, a.2) } else { (a.0 || b.0, a.1, b.2) }
+    }
+
+    fn header_compact(&mut self, ui: &mut egui::Ui, image: Option<&str>, round: bool, title: &str, is_ctx_playing: bool) -> (bool, bool, Pos2) {
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 64.0), Sense::hover());
+        let cy = r.center().y;
+        let play = play_btn(ui, &format!("hdr-c-{title}"), Pos2::new(r.left() + 24.0, cy), 22.0, rgb(self.accent), is_ctx_playing);
+        let art = Rect::from_min_size(Pos2::new(r.left() + 60.0, cy - 22.0), Vec2::splat(44.0));
+        match image {
+            Some(url) => {
+                let url = url.to_string();
+                self.img(ui, &url, 96, art, if round { 22.0 } else { 6.0 });
+            }
+            None => self.liked_art(ui, art, 6.0),
+        }
+        let g = wrapped(ui, title, f_serif(28.0), WHITE, (r.right() - 430.0 - art.right()).max(120.0), 1);
+        ui.painter().galley(Pos2::new(art.right() + 14.0, cy - g.size().y / 2.0), g, WHITE);
+        ui.painter().line_segment([r.left_bottom(), r.right_bottom()], egui::Stroke::new(1.0, Color32::from_white_alpha(18)));
+        (play, false, Pos2::new(r.right() - 416.0, cy))
+    }
+
+    fn header_full(&mut self, ui: &mut egui::Ui, image: Option<&str>, round: bool, kind: &str, title: &str, sub: &str, is_ctx_playing: bool) -> (bool, bool, Pos2) {
+        let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 220.0), Sense::hover());
         let art = Rect::from_min_size(r.min, Vec2::splat(200.0));
         let radius = if round { 100.0 } else { 8.0 };
@@ -965,7 +992,8 @@ impl App {
         let api = self.api.clone();
         let store = api.store.lock().unwrap();
         let owned: Vec<Card> = store.playlists.iter().filter(|c| c.owned).cloned().collect();
-        let sub = format!("{} çalma listesi · {} takipçi · Takip edilenler: {}", owned.len(), store.followers, store.following_total);
+        let public_n = owned.iter().filter(|c| c.public == Some(true)).count();
+        let sub = format!("Herkese açık {} çalma listesi · {} takipçi · {} sanatçı takip ediliyor", public_n, store.followers, store.following_total);
         let (followers, following) = (store.followers, store.following_total);
         let (name, img) = (store.user_name.clone(), store.user_image.clone());
         let artists = store.top_artists_month.clone();
@@ -995,9 +1023,9 @@ impl App {
             let y = art.top() + 66.0 + th;
             let mut cx = x;
             let parts: [(String, Option<String>); 3] = [
-                (format!("{} çalma listesi", owned.len()), None),
+                (format!("Herkese açık {public_n} çalma listesi"), None),
                 (format!("{} takipçi", followers), Some(format!("https://open.spotify.com/user/{uid}/followers"))),
-                (format!("Takip edilenler: {following}"), Some(format!("https://open.spotify.com/user/{uid}/following"))),
+                (format!("{following} sanatçı takip ediliyor"), Some(format!("https://open.spotify.com/user/{uid}/following"))),
             ];
             for (i, (text, link)) in parts.iter().enumerate() {
                 if i > 0 {

@@ -336,6 +336,8 @@ pub struct App {
     setup_clip: Option<String>,
     np_leave: Option<Instant>,
     np_alpha: f32,
+    /// 0 = cover view, 1 = full-screen lyrics (animated)
+    lyr_t: f32,
     logo_tex: Option<egui::TextureHandle>,
     /// own playlists (id, name) for menus drawn while the store is locked
     own_pls: Vec<(String, String)>,
@@ -479,6 +481,7 @@ impl App {
             setup_clip: None,
             np_leave: None,
             np_alpha: 1.0,
+            lyr_t: 0.0,
             logo_tex: None,
             own_pls: Vec::new(),
             hdr_salt: None,
@@ -1203,7 +1206,11 @@ impl App {
         let tx = art.right() + 48.0;
         let tw = ca_right - 48.0 - tx;
         let mut y = art.top() + art.height() * 0.30;
-        if self.lyrics_full {
+        let op0 = ui.opacity();
+        let lt = self.lyr_t;
+        let fade = if lt >= 0.5 { ((lt - 0.5) * 2.0).min(1.0) } else { 1.0 - lt * 2.0 };
+        ui.set_opacity(op0 * fade);
+        if lt >= 0.5 {
             self.full_lyrics(ui, st, art, ca_right, bar);
         } else if let Some(t) = &st.track {
             if !st.context.is_empty() {
@@ -1252,6 +1259,7 @@ impl App {
             let g = wrapped(ui, "Henüz bir şey çalmıyor", f_serif(40.0), WHITE, tw, 2);
             ui.painter().galley(Pos2::new(tx, y), g, WHITE);
         }
+        ui.set_opacity(op0);
 
         // big glass control capsule
         let track_r = Rect::from_min_size(Pos2::new(bar.left() + 70.0, bar.top() + 28.0), Vec2::new(bar.width() - 140.0, 6.0));
@@ -1549,14 +1557,21 @@ impl eframe::App for App {
             let avail_h = bar.top() - ca.top() - 110.0;
             let size = avail_h.min(ca.width() * 0.44).max(140.0);
             let mut art = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 72.0 + (avail_h - size) / 2.0), Vec2::splat(size));
-            if self.lyrics_full {
-                art = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 66.0), Vec2::splat(112.0));
-            }
             let smooth = |a: f32, b: f32, x: f32| {
                 let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
                 t * t * (3.0 - 2.0 * t)
             };
-            self.np_layout_art = art; // text and buttons are laid out from the resting cover
+            // cover ↔ full-screen lyrics morph
+            let lt = ctx.animate_bool_with_time(egui::Id::new("lyrics-full-anim"), self.lyrics_full, 0.38);
+            self.lyr_t = lt;
+            let small = Rect::from_min_size(Pos2::new(ca.left() + 64.0, ca.top() + 66.0), Vec2::splat(112.0));
+            let big = art;
+            if lt > 0.0 {
+                let e = smooth(0.0, 1.0, lt);
+                art = Rect::from_min_max(big.min.lerp(small.min, e), big.max.lerp(small.max, e));
+            }
+            // text and buttons are laid out from the resting cover of the side we fade into
+            self.np_layout_art = if lt >= 0.5 { small } else { big };
             // away = 0 at rest, 1 fully gone (content faded, glass off-screen, cover in the bar)
             let mut away = 0.0f32;
             let mut cover_k = 0.0f32;
