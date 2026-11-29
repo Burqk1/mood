@@ -12,7 +12,7 @@ use std::time::Duration;
 
 pub const CLIENT_ID: &str = "3d61b8a6fb274bc99fe1b27b3240a74c";
 const REDIRECT: &str = "http://127.0.0.1:8898/callback";
-const SCOPES: &str = "user-read-private user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-read-recently-played user-top-read user-follow-read user-read-playback-state user-modify-playback-state";
+const SCOPES: &str = "user-read-private user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-read-recently-played user-top-read user-follow-read user-read-playback-state user-modify-playback-state playlist-modify-public playlist-modify-private user-follow-modify ugc-image-upload user-read-playback-position";
 const API: &str = "https://api.spotify.com/v1";
 
 #[derive(Clone, Default, Debug)]
@@ -95,10 +95,19 @@ pub struct Store {
     pub errors: HashMap<String, String>,
     pub device_id: Option<String>,
     pub toast: String,
+    /// token was granted before new scopes were added: ask to reconnect once
+    pub need_reauth: bool,
+    /// liked track URIs (complete once liked songs finished loading)
+    pub liked_set: std::collections::HashSet<String>,
+    /// saved/followed state of albums, artists, playlists (uri -> saved)
+    pub saved: HashMap<String, bool>,
+    /// Spotify Connect devices from /me/player/devices: (id, name, type, active)
+    pub devices: Vec<(String, String, String, bool)>,
 }
 
 #[derive(Clone)]
 struct Token {
+    scope: String,
     access: String,
     refresh: String,
     expires: f64,
@@ -233,12 +242,16 @@ fn card_of(v: &Value, kind: Kind, me: &str) -> Option<Card> {
 
 impl Api {
     pub fn new(ctx: egui::Context) -> Arc<Api> {
-        let tok = std::fs::read_to_string(token_path()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| {
-            Some(Token { access: v["access"].as_str()?.to_string(), refresh: v["refresh"].as_str()?.to_string(), expires: v["expires"].as_f64().unwrap_or(0.0) })
-        });
+        let raw = std::fs::read_to_string(token_path()).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok());
+        let granted = raw.as_ref().and_then(|v| v["scope"].as_str().map(String::from)).unwrap_or_default();
+        let tok = raw.and_then(|v| Some(Token { scope: v["scope"].as_str().unwrap_or("").to_string(), access: v["access"].as_str()?.to_string(), refresh: v["refresh"].as_str()?.to_string(), expires: v["expires"].as_f64().unwrap_or(0.0) }));
         let api = Arc::new(Api { tok: Mutex::new(tok.clone()), store: Mutex::new(Store::default()), ctx });
         if tok.is_some() {
-            api.store.lock().unwrap().logged_in = true;
+            {
+                let mut s = api.store.lock().unwrap();
+                s.logged_in = true;
+                s.need_reauth = !SCOPES.split(' ').all(|sc| granted.split(' ').any(|g| g == sc));
+            }
             api.load_basics();
         }
         api
@@ -249,11 +262,13 @@ impl Api {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(p, json!({"access": t.access, "refresh": t.refresh, "expires": t.expires}).to_string());
+        let _ = std::fs::write(p, json!({"access": t.access, "refresh": t.refresh, "expires": t.expires, "scope": t.scope}).to_string());
     }
 
     fn token_from(&self, v: &Value, old_refresh: Option<String>) -> Option<Token> {
+        let old_scope = self.tok.lock().unwrap().as_ref().map(|t| t.scope.clone()).unwrap_or_default();
         let t = Token {
+            scope: v["scope"].as_str().map(String::from).unwrap_or(old_scope),
             access: v["access_token"].as_str()?.to_string(),
             refresh: v["refresh_token"].as_str().map(String::from).or(old_refresh)?,
             expires: now() + v["expires_in"].as_f64().unwrap_or(3600.0) - 60.0,
@@ -364,6 +379,7 @@ impl Api {
             match r {
                 Ok(()) => {
                     s.logged_in = true;
+                    s.need_reauth = false;
                     s.errors.remove("login");
                     drop(s);
                     api.load_basics();
@@ -477,7 +493,7 @@ impl Api {
         });
     }
 
-    fn load_playlists(&self) {
+    pub fn load_playlists(&self) {
         let me = self.store.lock().unwrap().user_id.clone();
         let mut out = Vec::new();
         let mut url = "/me/playlists?limit=50".to_string();
@@ -514,6 +530,7 @@ impl Api {
                     {
                         let mut s = self.store.lock().unwrap();
                         s.liked_total = v["total"].as_u64().unwrap_or(0) as usize;
+                        s.liked_set.extend(rows.iter().map(|r| r.uri.clone()));
                         s.liked.extend(rows);
                     }
                     self.ctx.request_repaint();
@@ -689,7 +706,7 @@ impl Api {
         Ok(id)
     }
 
-    fn toast(&self, msg: String) {
+    pub fn toast(&self, msg: String) {
         self.store.lock().unwrap().toast = msg;
         self.ctx.request_repaint();
     }
@@ -722,6 +739,159 @@ impl Api {
                 api.store.lock().unwrap().device_id = None;
                 api.toast(format!("Çalınamadı: {e}"));
             }
+        });
+    }
+
+    // ------------------------------------------------------------ library edits
+
+    /// Heart a track (or un-heart). Updates the local state first.
+    pub fn set_liked(self: &Arc<Self>, row: TrackRow, liked: bool) {
+        {
+            let mut s = self.store.lock().unwrap();
+            if liked {
+                s.liked_set.insert(row.uri.clone());
+                if !s.liked.iter().any(|r| r.uri == row.uri) {
+                    s.liked.insert(0, row.clone());
+                    s.liked_total += 1;
+                }
+            } else {
+                s.liked_set.remove(&row.uri);
+                let before = s.liked.len();
+                s.liked.retain(|r| r.uri != row.uri);
+                if s.liked.len() < before {
+                    s.liked_total = s.liked_total.saturating_sub(1);
+                }
+            }
+        }
+        let uri = row.uri.clone();
+        self.spawn(move |api| {
+            let r = api.call(if liked { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", enc(&uri)), None);
+            if let Err(e) = r {
+                api.toast(format!("Beğeni kaydedilemedi: {e}"));
+            } else {
+                api.toast(if liked { "Beğenilen Şarkılar'a eklendi".into() } else { "Beğenilen Şarkılar'dan çıkarıldı".into() });
+            }
+        });
+    }
+
+    /// Save/follow (or remove) an album, artist, playlist or show.
+    pub fn set_saved(self: &Arc<Self>, uri: String, saved: bool) {
+        self.store.lock().unwrap().saved.insert(uri.clone(), saved);
+        self.spawn(move |api| {
+            let r = api.call(if saved { "PUT" } else { "DELETE" }, &format!("/me/library?uris={}", enc(&uri)), None);
+            match r {
+                Ok(_) => {
+                    api.toast(if saved { "Kütüphanene eklendi".into() } else { "Kütüphaneden çıkarıldı".into() });
+                    api.load_playlists_again();
+                }
+                Err(e) => {
+                    api.store.lock().unwrap().saved.insert(uri.clone(), !saved);
+                    api.toast(format!("Kaydedilemedi: {e}"));
+                }
+            }
+        });
+    }
+
+    /// Ask once whether an album/artist/playlist is in the library.
+    pub fn check_saved(self: &Arc<Self>, uri: String) {
+        {
+            let mut s = self.store.lock().unwrap();
+            if s.saved.contains_key(&uri) {
+                return;
+            }
+            s.saved.insert(uri.clone(), false);
+        }
+        self.spawn(move |api| {
+            if let Ok(v) = api.get(&format!("/me/library/contains?uris={}", enc(&uri))) {
+                let b = v.as_array().and_then(|a| a.first()).and_then(|x| x.as_bool()).unwrap_or(false);
+                api.store.lock().unwrap().saved.insert(uri, b);
+            }
+        });
+    }
+
+    fn load_playlists_again(&self) {
+        self.load_playlists();
+    }
+
+    pub fn add_to_playlist(self: &Arc<Self>, playlist_id: String, name: String, uri: String) {
+        self.spawn(move |api| match api.call("POST", &format!("/playlists/{playlist_id}/items"), Some(json!({"uris": [uri]}))) {
+            Ok(_) => {
+                api.store.lock().unwrap().pages.remove(&format!("{:?}:{playlist_id}", Kind::Playlist));
+                api.toast(format!("“{name}” listesine eklendi"));
+            }
+            Err(e) => api.toast(format!("Eklenemedi: {e}")),
+        });
+    }
+
+    pub fn remove_from_playlist(self: &Arc<Self>, playlist_id: String, uri: String) {
+        let key = format!("{:?}:{playlist_id}", Kind::Playlist);
+        if let Some(p) = self.store.lock().unwrap().pages.get_mut(&key) {
+            p.tracks.retain(|t| t.uri != uri);
+        }
+        self.spawn(move |api| {
+            if let Err(e) = api.call("DELETE", &format!("/playlists/{playlist_id}/items"), Some(json!({"tracks": [{"uri": uri}]}))) {
+                api.toast(format!("Çıkarılamadı: {e}"));
+                api.store.lock().unwrap().pages.remove(&key);
+            } else {
+                api.toast("Listeden çıkarıldı".into());
+            }
+        });
+    }
+
+    pub fn create_playlist(self: &Arc<Self>, name: String) {
+        self.spawn(move |api| match api.call("POST", "/me/playlists", Some(json!({"name": name, "public": false}))) {
+            Ok(_) => {
+                api.toast(format!("“{name}” oluşturuldu"));
+                api.load_playlists();
+            }
+            Err(e) => api.toast(format!("Liste oluşturulamadı: {e}")),
+        });
+    }
+
+    pub fn rename_playlist(self: &Arc<Self>, id: String, name: String) {
+        self.spawn(move |api| match api.call("PUT", &format!("/playlists/{id}"), Some(json!({"name": name}))) {
+            Ok(_) => {
+                api.store.lock().unwrap().pages.remove(&format!("{:?}:{id}", Kind::Playlist));
+                api.toast("Liste adı değişti".into());
+                api.load_playlists();
+            }
+            Err(e) => api.toast(format!("Ad değiştirilemedi: {e}")),
+        });
+    }
+
+    /// Spotify "deletes" a playlist by unfollowing it.
+    pub fn delete_playlist(self: &Arc<Self>, id: String) {
+        self.spawn(move |api| match api.call("DELETE", &format!("/me/library?uris={}", enc(&format!("spotify:playlist:{id}"))), None) {
+            Ok(_) => {
+                api.toast("Liste kütüphaneden kaldırıldı".into());
+                api.load_playlists();
+            }
+            Err(e) => api.toast(format!("Silinemedi: {e}")),
+        });
+    }
+
+    pub fn load_devices(self: &Arc<Self>) {
+        self.spawn(|api| match api.get("/me/player/devices") {
+            Ok(v) => {
+                let d = v["devices"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|d| (d["id"].as_str().unwrap_or("").to_string(), d["name"].as_str().unwrap_or("").to_string(), d["type"].as_str().unwrap_or("").to_string(), d["is_active"].as_bool().unwrap_or(false)))
+                            .filter(|d| !d.0.is_empty())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                api.store.lock().unwrap().devices = d;
+            }
+            Err(e) => api.toast(format!("Cihazlar alınamadı: {e}")),
+        });
+    }
+
+    pub fn transfer_to(self: &Arc<Self>, device_id: String) {
+        self.spawn(move |api| match api.call("PUT", "/me/player", Some(json!({"device_ids": [device_id], "play": true}))) {
+            Ok(_) => api.toast("Çalma cihazı değişti".into()),
+            Err(e) => api.toast(format!("Cihaz değiştirilemedi: {e}")),
         });
     }
 

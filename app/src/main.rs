@@ -5,9 +5,13 @@
 #![windows_subsystem = "windows"]
 
 mod cover;
+mod discord;
 mod extras;
 mod glass;
 mod images;
+mod lyrics;
+mod menus;
+mod smtc;
 mod soloist;
 mod views;
 mod webapi;
@@ -136,6 +140,7 @@ pub enum View {
     Liked,
     Open(Kind, String),
     Now,
+    Jam,
 }
 
 /// Work collected while drawing (the store lock is held then) and run after.
@@ -145,6 +150,14 @@ pub enum Act {
     PlayUris(Vec<String>, usize),
     Queue(String),
     Login,
+    Like(webapi::TrackRow, bool),
+    AddTo(String, String, String),
+    RemoveFrom(String, String),
+    Saved(String, bool),
+    CheckSaved(String),
+    Copy(String),
+    Pop(menus::Pop),
+    Dialog(menus::Dialog),
 }
 
 pub struct App {
@@ -178,6 +191,16 @@ pub struct App {
     /// tracks seen per playlist context (Web API hides other people's playlists)
     seen: std::collections::HashMap<String, Vec<webapi::TrackRow>>,
     seen_dirty: Option<Instant>,
+    pop: Option<menus::Pop>,
+    dialog: Option<menus::Dialog>,
+    sleep: Option<menus::Sleep>,
+    jam_link: String,
+    table_filter: String,
+    table_sort: u8,
+    smtc: smtc::Smtc,
+    discord: discord::Discord,
+    lyrics: lyrics::Lyrics,
+    show_lyrics: bool,
 }
 
 impl App {
@@ -214,6 +237,16 @@ impl App {
             titlebar_tries: 0,
             seen: views::load_seen(),
             seen_dirty: None,
+            pop: None,
+            dialog: None,
+            sleep: None,
+            jam_link: String::new(),
+            table_filter: String::new(),
+            table_sort: 0,
+            smtc: smtc::Smtc::start(cc.egui_ctx.clone()),
+            discord: discord::Discord::start(),
+            lyrics: lyrics::Lyrics::new(cc.egui_ctx.clone()),
+            show_lyrics: false,
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -225,6 +258,8 @@ impl App {
 
     fn go(&mut self, v: View) {
         if v != self.view {
+            self.table_filter.clear();
+            self.table_sort = 0;
             if let View::Open(k, id) = &v {
                 self.api.open(*k, id);
             }
@@ -246,6 +281,17 @@ impl App {
                 Act::PlayUris(u, i) => self.api.play_uris(u, i),
                 Act::Queue(u) => self.engine.cmd_with("add_to_queue", json!({"uri": u})),
                 Act::Login => self.api.login(),
+                Act::Like(row, on) => self.api.set_liked(row, on),
+                Act::AddTo(id, name, uri) => self.api.add_to_playlist(id, name, uri),
+                Act::RemoveFrom(id, uri) => self.api.remove_from_playlist(id, uri),
+                Act::Saved(uri, on) => self.api.set_saved(uri, on),
+                Act::CheckSaved(uri) => self.api.check_saved(uri),
+                Act::Copy(s) => {
+                    self.ctx.copy_text(s);
+                    self.api.toast("Bağlantı kopyalandı".into());
+                }
+                Act::Pop(p) => self.open_pop(p),
+                Act::Dialog(d) => self.dialog = Some(d),
             }
         }
     }
@@ -430,6 +476,13 @@ impl App {
             if ui.interact(hit, ui.make_persistent_id("bar-now"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.acts.push(Act::Go(View::Now));
             }
+            if let Some(row) = st.current_row.clone() {
+                let liked = self.api.store.lock().unwrap().liked_set.contains(&row.uri);
+                let hp = Pos2::new(art.right() + 14.0 + tw + 18.0, art.center().y);
+                if icon_btn(ui, "bar-heart", hp, 15.0, if liked { I_HEART } else { menus::I_HEART_OUT }, 15.0, if liked { rgb(self.accent) } else { dim() }) {
+                    self.acts.push(Act::Like(row, !liked));
+                }
+            }
         } else {
             ui.painter().rect_filled(art, 10.0, Color32::from_white_alpha(14));
             ui.painter().text(art.center(), Align2::CENTER_CENTER, I_MUSIC, f_icon(22.0), faint());
@@ -450,9 +503,17 @@ impl App {
         if icon_btn(ui, "to-mini", Pos2::new(vol_track.left() - 96.0, bar.center().y), 16.0, I_MINI, 14.0, dim()) {
             self.set_mini(true);
         }
+        let mp = Pos2::new(vol_track.left() - 130.0, bar.center().y);
+        if icon_btn(ui, "bar-more", mp, 16.0, menus::I_MORE, 15.0, if self.sleep.is_some() { rgb(self.accent) } else { dim() }) {
+            self.acts.push(Act::Pop(menus::Pop::More(Pos2::new(mp.x, bar.top()))));
+        }
+        let dvp = Pos2::new(vol_track.left() - 164.0, bar.center().y);
+        if icon_btn(ui, "bar-dev", dvp, 16.0, menus::I_DEVICES, 15.0, if st.is_active { dim() } else { rgb(self.accent) }) {
+            self.acts.push(Act::Pop(menus::Pop::Devices(Pos2::new(dvp.x, bar.top()))));
+        }
         let dot = if st.is_active { Color32::from_rgb(80, 220, 120) } else { faint() };
-        let dp = Pos2::new(vol_track.left() - 214.0, bar.center().y);
-        if bar.width() > 1000.0 {
+        let dp = Pos2::new(vol_track.left() - 290.0, bar.center().y);
+        if bar.width() > 1100.0 {
             ui.painter().circle_filled(dp, 3.5, dot);
             ui.painter().text(dp + Vec2::new(9.0, 0.0), Align2::LEFT_CENTER, soloist::DEVICE_NAME, f_semi(12.0), dim());
         }
@@ -465,7 +526,7 @@ impl App {
         p.text(Pos2::new(side.left() + 30.0, side.top() + 34.0), Align2::CENTER_CENTER, I_MUSIC, f_icon(11.0), Color32::from_rgb(16, 14, 22));
         p.text(Pos2::new(side.left() + 50.0, side.top() + 34.0), Align2::LEFT_CENTER, "Müzik", f_bold(20.0), WHITE);
 
-        let items: [(&str, &str, View); 3] = [(I_HOME, "Ana Sayfa", View::Home), (I_SEARCH, "Ara", View::Search), (I_LIBRARY, "Kütüphane", View::Library(self.lib_tab))];
+        let items: [(&str, &str, View); 4] = [(I_HOME, "Ana Sayfa", View::Home), (I_SEARCH, "Ara", View::Search), (I_LIBRARY, "Kütüphane", View::Library(self.lib_tab)), (menus::I_PEOPLE, "Jam", View::Jam)];
         let mut y = side.top() + 68.0;
         for (i, (g, label, v)) in items.into_iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(side.left() + 10.0, y), Vec2::new(side.width() - 20.0, 40.0));
@@ -485,6 +546,9 @@ impl App {
         p.line_segment([Pos2::new(side.left() + 20.0, y), Pos2::new(side.right() - 20.0, y)], egui::Stroke::new(1.0, Color32::from_white_alpha(28)));
         y += 14.0;
         p.text(Pos2::new(side.left() + 22.0, y + 8.0), Align2::LEFT_CENTER, "ÇALMA LİSTELERİ", f_semi(11.5), faint());
+        if icon_btn(ui, "new-pl", Pos2::new(side.right() - 30.0, y + 8.0), 13.0, menus::I_ADD, 12.0, dim()) {
+            self.dialog = Some(menus::Dialog::Create(String::new(), false));
+        }
         y += 24.0;
 
         let api = self.api.clone();
@@ -505,7 +569,18 @@ impl App {
         }
         let days = *self.soloist_days.lock().unwrap();
         let warn = days.filter(|d| *d <= 14);
-        let list_bottom = if warn.is_some() { side.bottom() - 70.0 } else { side.bottom() - 10.0 };
+        let mut list_bottom = if warn.is_some() { side.bottom() - 70.0 } else { side.bottom() - 10.0 };
+        if store.need_reauth {
+            let r = Rect::from_min_max(Pos2::new(side.left() + 12.0, list_bottom - 52.0), Pos2::new(side.right() - 12.0, list_bottom - 4.0));
+            let resp = ui.interact(r, ui.make_persistent_id("reauth"), Sense::click());
+            p.rect_filled(r, 12.0, accent.gamma_multiply(if resp.hovered() { 0.75 } else { 0.55 }));
+            p.text(Pos2::new(r.left() + 14.0, r.top() + 15.0), Align2::LEFT_CENTER, "Yeni özellikler için bir kez", f_semi(12.5), WHITE);
+            p.text(Pos2::new(r.left() + 14.0, r.top() + 33.0), Align2::LEFT_CENTER, "yeniden bağlan →", f_semi(12.5), WHITE);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.acts.push(Act::Login);
+            }
+            list_bottom -= 58.0;
+        }
         if let Some(d) = warn {
             let r = Rect::from_min_max(Pos2::new(side.left() + 12.0, side.bottom() - 62.0), Pos2::new(side.right() - 12.0, side.bottom() - 12.0));
             let resp = ui.interact(r, ui.make_persistent_id("soloist-exp"), Sense::click());
@@ -611,6 +686,16 @@ impl App {
             y += h + 4.0;
             let g = wrapped(ui, &t.album, f_reg(16.0), Color32::from_white_alpha(150), tw, 1);
             ui.painter().galley(Pos2::new(tx, y), g, WHITE);
+            if let Some(row) = st.current_row.clone() {
+                let liked = self.api.store.lock().unwrap().liked_set.contains(&row.uri);
+                if icon_btn(ui, "np-heart", Pos2::new(tx + 18.0, y + 48.0), 18.0, if liked { I_HEART } else { menus::I_HEART_OUT }, 18.0, if liked { rgb(self.accent) } else { WHITE }) {
+                    self.acts.push(Act::Like(row, !liked));
+                }
+                let mp = Pos2::new(tx + 62.0, y + 48.0);
+                if icon_btn(ui, "np-more", mp, 18.0, menus::I_MORE, 17.0, if self.sleep.is_some() { rgb(self.accent) } else { WHITE }) {
+                    self.acts.push(Act::Pop(menus::Pop::More(Pos2::new(bar.center().x, bar.top()))));
+                }
+            }
         } else {
             let g = wrapped(ui, "Henüz bir şey çalmıyor", f_bold(34.0), WHITE, tw, 2);
             ui.painter().galley(Pos2::new(tx, y), g, WHITE);
@@ -623,8 +708,42 @@ impl App {
         self.transport(ui, st, Pos2::new(bar.center().x, bar.top() + 72.0), true);
 
         if let Some(q) = queue {
+            // tabs: queue | lyrics
+            let tabs = [("Sıradakiler", false), ("Sözler", true)];
+            let mut x = q.left() + 26.0;
+            for (label, lyr) in tabs {
+                let on = self.show_lyrics == lyr;
+                let g = wrapped(ui, label, f_bold(20.0), if on { WHITE } else { faint() }, 200.0, 1);
+                let r = Rect::from_min_size(Pos2::new(x, q.top() + 34.0 - g.size().y / 2.0), g.size());
+                let resp = ui.interact(r.expand(4.0), ui.make_persistent_id(("np-tab", label)), Sense::click());
+                ui.painter().galley(r.min, g, WHITE);
+                if on {
+                    ui.painter().rect_filled(Rect::from_min_size(Pos2::new(r.left(), r.bottom() + 4.0), Vec2::new(r.width(), 2.0)), 1.0, rgb(self.accent));
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.show_lyrics = lyr;
+                }
+                x = r.right() + 22.0;
+            }
+            if self.show_lyrics {
+                if let Some(t) = &st.track {
+                    self.lyrics.want(&t.uri, &t.name, &t.artists, &t.album, t.duration_ms);
+                    let state = self.lyrics.state(&t.uri).unwrap_or(lyrics::LyricsState::Loading);
+                    let lr = Rect::from_min_max(Pos2::new(q.left() + 18.0, q.top() + 64.0), Pos2::new(q.right() - 18.0, q.bottom() - 18.0));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(lr));
+                    child.set_clip_rect(lr);
+                    if let Some(ms) = lyrics::draw(&mut child, lr, &state, st.position_ms(), self.accent) {
+                        self.engine.cmd_with("seek", json!({"position_ms": ms.round()}));
+                        let mut s = self.engine.state.lock().unwrap();
+                        s.pos_ms = ms.round();
+                        s.pos_ts = soloist::now_ms();
+                    }
+                } else {
+                    ui.painter().text(q.center(), Align2::CENTER_CENTER, "Çalan şarkı yok", f_reg(14.0), dim());
+                }
+                return;
+            }
             let p = ui.painter();
-            p.text(Pos2::new(q.left() + 26.0, q.top() + 34.0), Align2::LEFT_CENTER, "Sıradakiler", f_bold(20.0), WHITE);
             if !st.context.is_empty() {
                 let g = wrapped(ui, &format!("Çalınan yer: {}", st.context), f_reg(13.0), dim(), q.width() - 52.0, 1);
                 ui.painter().galley(Pos2::new(q.left() + 26.0, q.top() + 52.0), g, WHITE);
@@ -689,8 +808,38 @@ impl eframe::App for App {
         }
         self.collect_seen(&st);
 
+        // Windows media overlay / media keys and Discord presence
+        match &st.track {
+            Some(t) => {
+                self.smtc.update(&t.name, &t.artists, &t.album, &t.cover_large, st.playing(), true);
+                self.discord.update(&t.uri, &t.name, &t.artists, &t.album, &t.cover_large, st.playing(), st.position_ms(), t.duration_ms);
+            }
+            None => {
+                self.smtc.update("", "", "", "", false, false);
+                self.discord.update("", "", "", "", "", false, 0.0, 0.0);
+            }
+        }
+        for c in self.smtc.poll() {
+            match c {
+                smtc::MediaCmd::Play if !st.playing() => self.toggle_play(&st),
+                smtc::MediaCmd::Pause if st.playing() => self.engine.cmd("pause"),
+                smtc::MediaCmd::Toggle => self.toggle_play(&st),
+                smtc::MediaCmd::Next => self.engine.cmd("skip_next"),
+                smtc::MediaCmd::Prev => self.engine.cmd("skip_prev"),
+                _ => {}
+            }
+        }
+
         // keyboard (only when no text field has focus)
-        if !ctx.egui_wants_keyboard_input() && !palette_esc && !self.palette.open {
+        self.tick_sleep(&st);
+        let modal = self.pop.is_some() || self.dialog.is_some();
+        if ctx.input(|i| i.modifiers.alt && i.modifiers.shift && i.key_pressed(Key::B)) {
+            if let Some(row) = st.current_row.clone() {
+                let liked = self.api.store.lock().unwrap().liked_set.contains(&row.uri);
+                self.acts.push(Act::Like(row, !liked));
+            }
+        }
+        if !ctx.egui_wants_keyboard_input() && !palette_esc && !self.palette.open && !modal {
             if ctx.input(|i| i.key_pressed(Key::Space)) {
                 self.toggle_play(&st);
             }
@@ -775,6 +924,10 @@ impl eframe::App for App {
         if self.palette.open && !self.mini {
             self.draw_palette(ui, pal_rect, &pal_items);
         }
+        if !self.mini {
+            self.draw_pop(ui, &st);
+            self.draw_dialog(ui);
+        }
 
         // toast (playback errors)
         let msg = std::mem::take(&mut self.api.store.lock().unwrap().toast);
@@ -785,7 +938,9 @@ impl eframe::App for App {
             if t.elapsed() < Duration::from_secs(5) {
                 let g = wrapped(ui, m, f_semi(13.0), WHITE, 560.0, 3);
                 let r = Rect::from_center_size(Pos2::new(rect.center().x, bar.top() - 40.0), g.size() + Vec2::new(32.0, 18.0));
-                ui.painter().rect_filled(r, 12.0, Color32::from_rgba_unmultiplied(150, 40, 50, 235));
+                let bad = ["edilemedi", "lamadı", "lemedi", "namadı", "alınamadı", "hata", "Hata"].iter().any(|w| m.contains(w));
+                ui.painter().rect_filled(r, 12.0, if bad { Color32::from_rgba_unmultiplied(150, 40, 50, 240) } else { Color32::from_rgba_unmultiplied(28, 26, 36, 244) });
+                ui.painter().rect_stroke(r, 12.0, egui::Stroke::new(1.0, Color32::from_white_alpha(34)), egui::StrokeKind::Inside);
                 ui.painter().galley(r.min + Vec2::new(16.0, 9.0), g, WHITE);
                 ctx.request_repaint_after(Duration::from_millis(500));
             } else {
