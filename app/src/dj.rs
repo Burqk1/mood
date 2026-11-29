@@ -937,7 +937,30 @@ impl Intro {
     }
 }
 
+/// Transition length (ms) like Apple/Spotify's crossfade slider: the last part
+/// of a track always fades down on a smooth curve, the next one rises from low.
+static XFADE_MS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(6000);
+
+pub fn set_crossfade(secs: f32) {
+    XFADE_MS.store((secs.clamp(1.0, 12.0) * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Append a line to %APPDATA%\muzik\dj.log (kept small) for diagnosing transitions.
+fn dlog(msg: &str) {
+    use std::io::Write;
+    let p = std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_default()).join("muzik").join("dj.log");
+    if std::fs::metadata(&p).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&p);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let _ = writeln!(f, "{t:.1} {msg}");
+    }
+}
+
 fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
+    let mut xin: Option<f32> = None; // seconds into the fade-in of a new track
+    let mut last_dlog = Instant::now();
     let mut last_run: Option<bool> = None;
     let mut acc: Option<Acc> = None;
     let mut cur_uri = String::new();
@@ -1030,6 +1053,8 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
                 target_gain = level_gain(k.loud_db);
             }
             o = Outro::default();
+            dlog(&format!("track {} transition={} prev_pos={:.0}/{:.0} we_skipped={}", &cur_uri[cur_uri.len().saturating_sub(8)..], transition, last_pos, cur_dur, we_skipped));
+            xin = transition.then_some(0.0);
             intro = Intro::new(transition && prof.intro_hot >= 0.5);
             cont = if transition { prev_heard } else { None };
             intro_seek = (opts.smart && !s.repeat_one && s.dur >= 30_000.0 && prof.lead_ms >= LEAD_MIN_MS)
@@ -1351,15 +1376,53 @@ fn run(engine: Engine, an: Arc<Analyzer>, inner: Arc<Inner>) {
             o.skip_at = None;
         }
 
-        let out = match o.mode {
+        let mut out = match o.mode {
             Mode::Fade { start, end } if smart_ok || skip_sent => {
                 let t = ((s.pos - start) / (end - start).max(1.0)).clamp(0.0, 1.0) as f32;
                 amp(FADE_FLOOR_DB * t)
             }
             _ => 1.0,
         };
+        // always-on transition envelope (no overlap is possible, so: smooth
+        // dip out, cut before the natural gap, rise in)
+        let xf = XFADE_MS.load(std::sync::atomic::Ordering::Relaxed) as f64;
+        if opts.smart && !s.repeat_one && cur_dur >= 30_000.0 && !seek_lock && s.playing {
+            let tail = known.map_or(0.0, |k| k.silence_tail_ms as f64);
+            let end = cur_dur - if tail >= 1000.0 { tail } else { 0.0 };
+            let rem = end - s.pos;
+            if rem < xf {
+                let k = (1.0 - rem / xf).clamp(0.0, 1.0) as f32;
+                out = out.min(amp(-26.0 * k.powf(1.5)));
+                if rem <= 200.0 && !skip_sent {
+                    dlog(&format!("cut pos={:.0} end={:.0} factor={factor:.2}", s.pos, end));
+                    engine.cmd("skip_next");
+                    skip_sent = true;
+                    skip_time = Some(t0);
+                }
+            }
+        }
+        let mut env_in = 1.0f32;
+        if let Some(t) = xin.as_mut() {
+            if s.playing && s.pos > 50.0 {
+                *t += dt;
+            }
+            let len = ((xf / 1000.0) as f32 * 0.5).clamp(1.2, 4.0);
+            let k = (*t / len).min(1.0);
+            env_in = amp(-20.0 * (1.0 - k) * (1.0 - k));
+            if k >= 1.0 {
+                xin = None;
+            }
+        }
+        if !opts.smart {
+            xin = None;
+            env_in = 1.0;
+        }
         let fin = intro.gain();
-        let cf = (out * fin).clamp(0.0, 1.0);
+        let cf = (out * fin * env_in).clamp(0.0, 1.0);
+        if (cf < 0.995 || out < 0.995) && last_dlog.elapsed() > Duration::from_millis(700) {
+            last_dlog = Instant::now();
+            dlog(&format!("env pos={:.0}/{:.0} out={out:.2} in={env_in:.2} mode={} user={} vol={}", s.pos, cur_dur, match o.mode { Mode::Idle => "idle", Mode::SelfFade { .. } => "selffade", Mode::Fade { .. } => "fade" }, lock(&inner.vol).user, s.vol));
+        }
         factor = if urgent || intro.ramp.is_some() || cf < factor { cf } else { (factor + 1.5 * dt).min(cf) };
 
         // external volume change (phone app etc.)

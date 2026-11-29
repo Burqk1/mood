@@ -13,6 +13,8 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// real spectrum/VU from WASAPI loopback
     pub visualizer: bool,
+    /// transition length in seconds (smart transitions)
+    pub xfade: f32,
     /// loudness leveling between tracks
     pub level: bool,
     /// learn tempo / energy of played tracks
@@ -27,7 +29,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, accent: None, profiles: Vec::new(), pinned: Vec::new() }
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, level: true, analyze: true, xfade: 6.0, accent: None, profiles: Vec::new(), pinned: Vec::new() }
     }
 }
 
@@ -46,6 +48,7 @@ impl Settings {
             close_to_tray: v["close_to_tray"].as_bool().unwrap_or(d.close_to_tray),
             visualizer: v["visualizer"].as_bool().unwrap_or(d.visualizer),
             level: v["level"].as_bool().unwrap_or(d.level),
+            xfade: v["xfade"].as_f64().map(|x| x as f32).unwrap_or(d.xfade),
             analyze: v["analyze"].as_bool().unwrap_or(d.analyze),
             pinned: v["pinned"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
             profiles: v["profiles"]
@@ -71,6 +74,7 @@ impl Settings {
             "close_to_tray": self.close_to_tray,
             "visualizer": self.visualizer,
             "level": self.level,
+            "xfade": self.xfade,
             "analyze": self.analyze,
             "pinned": self.pinned,
             "profiles": self.profiles.iter().map(|(n, c)| json!({"name": n, "c": [c[0], c[1], c[2]]})).collect::<Vec<_>>(),

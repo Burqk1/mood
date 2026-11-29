@@ -118,10 +118,24 @@ impl App {
 
             // ---------------------------------------------------------- playback
             section(ui, "ÇALMA");
-            let (r, resp) = row(ui, "fade", "Akıllı geçiş", "Şarkı sonu yumuşakça kısılır, sondaki sessizlik atlanır, yenisi yavaşça açılır");
+            let (r, resp) = row(ui, "fade", "Yumuşak geçiş", "Şarkı sonu kısılarak biter, boşluk beklenmeden yenisi alçaktan yükselerek başlar");
             switch(ui, r, self.settings.fade, accent, "fade");
             if resp.clicked() {
                 acts.push(PA::Fade);
+            }
+            if self.settings.fade {
+                let w = W.min(ui.available_width());
+                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 50.0), Sense::hover());
+                ui.painter().text(Pos2::new(r.left() + 14.0, r.center().y), Align2::LEFT_CENTER, "Geçiş süresi", f_semi(14.5), WHITE);
+                let sr = Rect::from_min_max(Pos2::new(r.right() - 300.0, r.top() + 12.0), Pos2::new(r.right() - 70.0, r.bottom() - 12.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sr));
+                child.spacing_mut().slider_width = sr.width();
+                let mut v = self.settings.xfade;
+                if child.add(egui::Slider::new(&mut v, 1.0..=12.0).step_by(0.5).show_value(false)).changed() {
+                    self.settings.xfade = v;
+                    self.settings.save();
+                }
+                ui.painter().text(Pos2::new(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, format!("{:.1} sn", self.settings.xfade), f_mono(13.0), dim());
             }
             let gain = self.dj.current_gain_db();
             let (r, resp) = row(ui, "level", "Ses dengeleme", &format!("Şarkılar arası ses yüksekliği eşitlenir · şu an {gain:+.1} dB"));

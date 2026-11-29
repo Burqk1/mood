@@ -1502,6 +1502,7 @@ impl eframe::App for App {
         self.mixes.tick_endless(&st, &self.engine);
         let viz = self.settings.visualizer && self.live && !self.mini;
         self.dj.set_options(self.settings.fade, self.settings.level, self.settings.analyze, viz);
+        dj::set_crossfade(self.settings.xfade);
         self.analyzer_on = viz && st.playing();
         self.levels = if self.analyzer_on { self.analyzer.levels() } else { audio::Levels::default() };
         if self.settings.bitperfect && self.live && self.vol_drag.is_none() && self.sys_vol_at.elapsed() > Duration::from_secs(1) {
