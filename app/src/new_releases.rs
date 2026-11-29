@@ -8,7 +8,7 @@
 //!   request per artist with a short pause in between
 //! - releases from the last 30 days, deduplicated, newest first, at most 30
 //!
-//! Runs on a background thread at most every 12 hours; the result and the ids
+//! Runs on a background thread at most once a day; the result and the ids
 //! the user has already seen live in `%LOCALAPPDATA%\Muzik\new_releases.json`
 //! so the section shows instantly at startup. A 403/404 (endpoint closed for
 //! Development Mode apps) just hides the section; it is logged once per try.
@@ -23,17 +23,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// refresh at most this often
-const TTL_SECS: i64 = 12 * 3600;
+const TTL_SECS: i64 = 24 * 3600;
 /// after a failed / rate-limited run
 const RETRY_SECS: i64 = 3600;
 /// how far back a release counts as new
 const WINDOW_DAYS: i64 = 30;
 const MAX_ITEMS: usize = 30;
-const MAX_ARTISTS: usize = 100;
+const MAX_ARTISTS: usize = 50;
 /// pages of 50 followed artists
 const MAX_FOLLOW_PAGES: usize = 4;
 /// pause between artist requests
-const ARTIST_GAP: Duration = Duration::from_millis(300);
+const ARTIST_GAP: Duration = Duration::from_millis(800);
 /// seen ids kept on disk
 const MAX_SEEN: usize = 500;
 
@@ -145,7 +145,7 @@ impl NewReleases {
     }
 
     /// Called every frame: starts a background refresh when the cache is
-    /// older than 12 hours (checks once a minute).
+    /// older than 24 hours (checks once a minute).
     pub fn tick(&mut self) {
         let now = Instant::now();
         if now < self.next_check {

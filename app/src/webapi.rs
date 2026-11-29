@@ -41,6 +41,33 @@ const REDIRECT: &str = "http://127.0.0.1:8898/callback";
 const SCOPES: &str = "user-read-private user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-read-recently-played user-top-read user-follow-read user-read-playback-state user-modify-playback-state playlist-modify-public playlist-modify-private user-follow-modify ugc-image-upload user-read-playback-position";
 const API: &str = "https://api.spotify.com/v1";
 
+fn unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Endpoint of a URL for rate-limit bookkeeping: path without query, ids
+/// collapsed ("/artists/*/albums").
+fn endpoint_key(url: &str) -> String {
+    let path = url.strip_prefix(API).unwrap_or(url);
+    let path = path.split('?').next().unwrap_or(path);
+    path.split('/').map(|seg| if seg.len() >= 16 && seg.chars().all(|c| c.is_ascii_alphanumeric()) { "*" } else { seg }).collect::<Vec<_>>().join("/")
+}
+
+/// Endpoints Spotify told to wait for a long time (key, unix secs until).
+static BLOCKED: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
+static RATE_TOAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn blocked_for(key: &str) -> Option<u64> {
+    let now = unix_secs();
+    let mut b = BLOCKED.lock().unwrap();
+    b.retain(|(_, until)| *until > now);
+    b.iter().find(|(k, _)| k == key).map(|(_, until)| until - now)
+}
+
+fn rate_msg(secs: u64) -> String {
+    format!("Spotify istek sınırı: yaklaşık {} dk sonra yenilenecek", secs.div_ceil(60).max(1))
+}
+
 #[derive(Clone, Default, Debug)]
 pub struct TrackRow {
     pub uri: String,
@@ -277,6 +304,52 @@ pub fn parse_iso(s: &str) -> Option<i64> {
     Some(days * 86400 + h * 3600 + mi * 60 + se)
 }
 
+fn card_json(c: &Card) -> Value {
+    let k = match c.kind {
+        Kind::Playlist => "p",
+        Kind::Album => "a",
+        Kind::Artist => "r",
+    };
+    json!({"k": k, "id": c.id, "uri": c.uri, "name": c.name, "sub": c.sub, "image": c.image, "owned": c.owned, "public": c.public})
+}
+
+fn card_from(v: &Value) -> Option<Card> {
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    Some(Card {
+        kind: match v["k"].as_str()? {
+            "p" => Kind::Playlist,
+            "a" => Kind::Album,
+            "r" => Kind::Artist,
+            _ => return None,
+        },
+        id: v["id"].as_str()?.to_string(),
+        uri: s("uri"),
+        name: s("name"),
+        sub: s("sub"),
+        image: s("image"),
+        owned: v["owned"].as_bool().unwrap_or(false),
+        public: v["public"].as_bool(),
+    })
+}
+
+fn row_json(r: &TrackRow) -> Value {
+    json!({"u": r.uri, "n": r.name, "ar": r.artists.iter().map(|a| json!([a.0, a.1])).collect::<Vec<_>>(), "al": r.album, "ai": r.album_id, "i": r.image, "il": r.image_large, "d": r.duration_ms})
+}
+
+fn row_from(v: &Value) -> Option<TrackRow> {
+    let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
+    Some(TrackRow {
+        uri: v["u"].as_str()?.to_string(),
+        name: s("n"),
+        artists: v["ar"].as_array().map(|a| a.iter().map(|p| (p[0].as_str().unwrap_or("").to_string(), p[1].as_str().unwrap_or("").to_string())).collect()).unwrap_or_default(),
+        album: s("al"),
+        album_id: s("ai"),
+        image: s("i"),
+        image_large: s("il"),
+        duration_ms: v["d"].as_u64().unwrap_or(0),
+    })
+}
+
 fn note_item(item: &Value) {
     if let (Some(u), Some(t)) = (item["track"]["uri"].as_str(), item["added_at"].as_str().and_then(parse_iso)) {
         if let Ok(mut m) = added_map().lock() {
@@ -415,6 +488,11 @@ impl Api {
         // network hiccups (DPI tools, Wi-Fi) are retried; POST is not, a
         // repeated POST could add a track twice
         let tries = if method == "POST" { 3 } else { 6 };
+        let key = endpoint_key(&full);
+        if let Some(left) = blocked_for(&key) {
+            return Err(rate_msg(left));
+        }
+        let mut limited = 0;
         for attempt in 0..tries {
             let tok = self.access()?;
             let req = ureq::request(method, &full).timeout(Duration::from_secs(20)).set("Authorization", &format!("Bearer {tok}"));
@@ -430,7 +508,20 @@ impl Api {
                     return Ok(if s.trim().is_empty() { Value::Null } else { serde_json::from_str(&s).unwrap_or(Value::Null) });
                 }
                 Err(ureq::Error::Status(429, r)) => {
-                    let wait = r.header("Retry-After").and_then(|v| v.parse::<u64>().ok()).unwrap_or(2).min(30);
+                    let wait = r.header("Retry-After").and_then(|v| v.parse::<u64>().ok()).unwrap_or(2);
+                    limited += 1;
+                    if wait > 20 || limited > 2 {
+                        // a long ban (quota): stop asking until it is over,
+                        // every extra request only extends it
+                        let wait = wait.max(30);
+                        BLOCKED.lock().unwrap().push((key.clone(), unix_secs() + wait));
+                        log(&format!("rate limited: {key} for {wait}s"));
+                        let now = unix_secs();
+                        if now.saturating_sub(RATE_TOAST.swap(now, std::sync::atomic::Ordering::Relaxed)) > 600 {
+                            self.toast(rate_msg(wait));
+                        }
+                        return Err(rate_msg(wait));
+                    }
                     std::thread::sleep(Duration::from_secs(wait));
                 }
                 Err(ureq::Error::Status(401, _)) => {
@@ -568,7 +659,71 @@ impl Api {
 
     // ------------------------------------------------------------ library
 
+    /// Write what the library pages show, so the next start (or a rate
+    /// limit) still has it.
+    fn save_library(&self) {
+        let data = {
+            let s = self.store.lock().unwrap();
+            if s.user_id.is_empty() && s.playlists.is_empty() && s.liked.is_empty() {
+                return;
+            }
+            let added = added_map().lock().map(|m| s.liked.iter().filter_map(|r| m.get(&r.uri).map(|t| (r.uri.clone(), json!(t)))).collect::<serde_json::Map<_, _>>()).unwrap_or_default();
+            json!({
+                "v": 1,
+                "me": {"name": s.user_name, "id": s.user_id, "image": s.user_image, "followers": s.followers, "following_total": s.following_total},
+                "playlists": s.playlists.iter().map(card_json).collect::<Vec<_>>(),
+                "albums": s.albums.iter().map(card_json).collect::<Vec<_>>(),
+                "artists": s.artists.iter().map(card_json).collect::<Vec<_>>(),
+                "top_artists": s.top_artists.iter().map(card_json).collect::<Vec<_>>(),
+                "liked": s.liked.iter().map(row_json).collect::<Vec<_>>(),
+                "liked_total": s.liked_total,
+                "added": added,
+            })
+            .to_string()
+        };
+        let p = crate::soloist::data_dir().join("library_cache.json");
+        let tmp = p.with_extension("tmp");
+        if std::fs::write(&tmp, data).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+
+    /// Fill the store from the disk cache (start-up, before the network).
+    fn load_library_cache(&self) -> bool {
+        let Some(v) = std::fs::read_to_string(crate::soloist::data_dir().join("library_cache.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            return false;
+        };
+        let cards = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(card_from).collect::<Vec<_>>()).unwrap_or_default();
+        let liked: Vec<TrackRow> = v["liked"].as_array().map(|a| a.iter().filter_map(row_from).collect()).unwrap_or_default();
+        if let (Some(o), Ok(mut m)) = (v["added"].as_object(), added_map().lock()) {
+            for (u, t) in o {
+                if let Some(t) = t.as_i64() {
+                    m.insert(u.clone(), t);
+                }
+            }
+        }
+        let mut s = self.store.lock().unwrap();
+        let me = &v["me"];
+        s.user_name = me["name"].as_str().unwrap_or("").to_string();
+        s.user_id = me["id"].as_str().unwrap_or("").to_string();
+        s.user_image = me["image"].as_str().unwrap_or("").to_string();
+        s.followers = me["followers"].as_u64().unwrap_or(0);
+        s.following_total = me["following_total"].as_u64().unwrap_or(0);
+        s.playlists = cards("playlists");
+        s.playlists_loaded = !s.playlists.is_empty();
+        s.albums = cards("albums");
+        s.artists = cards("artists");
+        s.top_artists = cards("top_artists");
+        s.liked_total = v["liked_total"].as_u64().map_or(liked.len(), |n| n as usize);
+        s.liked_set = liked.iter().map(|r| r.uri.clone()).collect();
+        s.liked = liked;
+        true
+    }
+
     pub fn load_basics(self: &Arc<Self>) {
+        if self.store.lock().unwrap().playlists.is_empty() && self.load_library_cache() {
+            self.ctx.request_repaint();
+        }
         self.spawn(|api| {
             if let Ok(me) = api.get("/me") {
                 let mut s = api.store.lock().unwrap();
@@ -578,6 +733,7 @@ impl Api {
                 s.followers = me["followers"]["total"].as_u64().unwrap_or(0);
             }
             api.load_playlists();
+            api.save_library();
         });
         self.spawn(|api| api.load_liked());
         self.spawn(|api| {
@@ -605,6 +761,7 @@ impl Api {
                 }
                 Err(e) => api.set_err("artists", e),
             }
+            api.save_library();
         });
     }
 
@@ -635,11 +792,13 @@ impl Api {
         let me = self.store.lock().unwrap().user_id.clone();
         let mut out = Vec::new();
         let mut url = "/me/playlists?limit=50".to_string();
+        let cached = !self.store.lock().unwrap().playlists.is_empty();
         loop {
             match self.get(&url) {
                 Ok(v) => {
                     out.extend(v["items"].as_array().into_iter().flatten().filter_map(|x| card_of(x, Kind::Playlist, &me)));
-                    {
+                    let more = v["next"].as_str().is_some() && out.len() < 1000;
+                    if !cached || !more {
                         let mut s = self.store.lock().unwrap();
                         s.playlists = out.clone();
                     }
@@ -650,7 +809,9 @@ impl Api {
                     }
                 }
                 Err(e) => {
-                    self.set_err("playlists", e);
+                    if !cached {
+                        self.set_err("playlists", e);
+                    }
                     break;
                 }
             }
@@ -659,15 +820,31 @@ impl Api {
     }
 
     fn load_liked(&self) {
-        self.store.lock().unwrap().liked_loading = true;
+        let cached = {
+            let mut s = self.store.lock().unwrap();
+            s.liked_loading = true;
+            (s.liked_total, s.liked.iter().take(50).map(|r| r.uri.clone()).collect::<Vec<_>>())
+        };
         let mut url = "/me/tracks?limit=50&market=from_token".to_string();
+        let mut first = true;
         loop {
             match self.get(&url) {
                 Ok(v) => {
                     let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().inspect(|i| note_item(i)).filter_map(|i| track_of(&i["track"])).collect()).unwrap_or_default();
+                    let total = v["total"].as_u64().unwrap_or(0) as usize;
+                    if first {
+                        first = false;
+                        if !cached.1.is_empty() && total == cached.0 && rows.iter().map(|r| &r.uri).eq(cached.1.iter()) {
+                            // unchanged since the cache: no need to page through it all
+                            break;
+                        }
+                        let mut s = self.store.lock().unwrap();
+                        s.liked.clear();
+                        s.liked_set.clear();
+                    }
                     {
                         let mut s = self.store.lock().unwrap();
-                        s.liked_total = v["total"].as_u64().unwrap_or(0) as usize;
+                        s.liked_total = total;
                         s.liked_set.extend(rows.iter().map(|r| r.uri.clone()));
                         s.liked.extend(rows);
                     }
@@ -678,12 +855,15 @@ impl Api {
                     }
                 }
                 Err(e) => {
-                    self.set_err("liked", e);
+                    if cached.1.is_empty() {
+                        self.set_err("liked", e);
+                    }
                     break;
                 }
             }
         }
         self.store.lock().unwrap().liked_loading = false;
+        self.save_library();
     }
 
     // ------------------------------------------------------------ pages
@@ -1285,5 +1465,27 @@ impl Api {
                 api.toast(format!("Cihaz değiştirilemedi: {e}"));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_keys_collapse_ids() {
+        assert_eq!(endpoint_key("https://api.spotify.com/v1/me/tracks?limit=50&offset=100"), "/me/tracks");
+        assert_eq!(endpoint_key("/artists/4Z8W4fKeB5YxbusRsdQVPb/albums?limit=10"), "/artists/*/albums");
+        assert_eq!(endpoint_key("/me"), "/me");
+    }
+
+    #[test]
+    fn card_and_row_roundtrip() {
+        let c = Card { kind: Kind::Album, id: "x".into(), uri: "spotify:album:x".into(), name: "N".into(), sub: "S".into(), image: "i".into(), owned: true, public: Some(false) };
+        let b = card_from(&card_json(&c)).unwrap();
+        assert_eq!((b.kind, b.id, b.owned, b.public), (Kind::Album, "x".to_string(), true, Some(false)));
+        let r = TrackRow { uri: "spotify:track:t".into(), name: "T".into(), artists: vec![("A".into(), "a1".into())], album: "Al".into(), album_id: "al".into(), image: "i".into(), image_large: "il".into(), duration_ms: 123 };
+        let q = row_from(&row_json(&r)).unwrap();
+        assert_eq!((q.uri, q.artists, q.duration_ms), (r.uri, r.artists, 123));
     }
 }
