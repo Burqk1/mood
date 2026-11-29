@@ -13,6 +13,7 @@ mod glass;
 mod images;
 mod lastfm;
 mod lyrics;
+mod matcher;
 mod menus;
 mod player;
 mod sidebar;
