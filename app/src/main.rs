@@ -20,6 +20,7 @@ mod sys;
 mod theme;
 mod widgets;
 mod mixes;
+mod genre_mix;
 mod podcasts;
 mod settings;
 mod settings_page;
@@ -214,6 +215,7 @@ pub struct App {
     autoscroll: Option<(Pos2, Instant, bool)>,
     np_layout_art: Rect,
     mixes: Arc<mixes::Mixes>,
+    genre: genre_mix::GenreMix,
     mixes_started: bool,
     /// liked page: show the "added" column; mood chip filter
     show_added: bool,
@@ -378,6 +380,7 @@ impl App {
             np_layout_art: Rect::NOTHING,
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
             mixes_started: false,
+            genre: genre_mix::GenreMix::new(api_for_pods.clone(), cc.egui_ctx.clone()),
             show_added: false,
             liked_chip: 0,
             feats: (Instant::now() - Duration::from_secs(3600), std::collections::HashMap::new()),
