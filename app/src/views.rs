@@ -61,6 +61,34 @@ fn greeting() -> &'static str {
     }
 }
 
+/// "24 dakika önce", "2 hafta önce", "12 Mar 2025"
+pub fn rel_time(ts: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(ts);
+    let d = (now - ts).max(0);
+    match d {
+        0..=59 => "az önce".into(),
+        60..=3599 => format!("{} dakika önce", d / 60),
+        3600..=86_399 => format!("{} saat önce", d / 3600),
+        86_400..=604_799 => format!("{} gün önce", d / 86_400),
+        604_800..=2_591_999 => format!("{} hafta önce", d / 604_800),
+        _ => {
+            let days = ts.div_euclid(86_400);
+            // civil from days (Howard Hinnant)
+            let z = days + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z - era * 146_097;
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let dd = doy - (153 * mp + 2) / 5 + 1;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+            let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+            const M: [&str; 12] = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
+            format!("{dd} {} {y}", M[(m - 1) as usize])
+        }
+    }
+}
+
 fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(26.0);
     ui.label(egui::RichText::new(text).font(f_serif(27.0)).color(WHITE));
@@ -216,6 +244,8 @@ impl App {
                 }
             }
             View::Settings => self.settings_page(&mut ui, st),
+            View::Profile => self.profile(&mut ui, &current),
+            View::Recent => self.recent_page(&mut ui, &current),
             View::Now | View::Setup => {}
         }
     }
@@ -318,11 +348,24 @@ impl App {
         let (c_title, c_sub) = if gone { (Color32::from_white_alpha(90), Color32::from_white_alpha(60)) } else { (if playing { accent } else { WHITE }, dim()) };
         let g = wrapped(ui, &t.name, f_semi(15.0), c_title, tw - 12.0, 1);
         ui.painter().galley(Pos2::new(x0, r.top() + 9.0), g, WHITE);
-        let g = wrapped(ui, &t.artist_names(), f_reg(13.0), c_sub, tw - 12.0, 1);
-        ui.painter().galley(Pos2::new(x0, r.top() + 30.0), g, WHITE);
+        let mut ax = x0;
+        if crate::webapi::is_explicit(&t.uri) {
+            let b = Rect::from_min_size(Pos2::new(x0, r.top() + 31.0), Vec2::new(14.0, 14.0));
+            ui.painter().rect_filled(b, 3.0, Color32::from_white_alpha(if gone { 50 } else { 150 }));
+            ui.painter().text(b.center(), Align2::CENTER_CENTER, "E", f_bold(9.5), Color32::from_rgb(18, 16, 22));
+            ax += 20.0;
+        }
+        let g = wrapped(ui, &t.artist_names(), f_reg(13.0), c_sub, tw - 12.0 - (ax - x0), 1);
+        ui.painter().galley(Pos2::new(ax, r.top() + 30.0), g, WHITE);
         let album_txt = if gone { "Bu bölgede kullanılamıyor".to_string() } else { t.album.clone() };
-        let g = wrapped(ui, &album_txt, f_reg(13.5), c_sub, usable - tw - 12.0, 1);
+        let album_w = if self.show_added { (usable - tw) * 0.58 } else { usable - tw };
+        let g = wrapped(ui, &album_txt, f_reg(13.5), c_sub, album_w - 12.0, 1);
         ui.painter().galley(Pos2::new(x0 + tw, r.center().y - 9.0), g, WHITE);
+        if self.show_added {
+            if let Some(ts) = crate::webapi::added_at(&t.uri) {
+                ui.painter().text(Pos2::new(x0 + tw + album_w, r.center().y), Align2::LEFT_CENTER, rel_time(ts), f_reg(13.0), c_sub);
+            }
+        }
         ui.painter().text(Pos2::new(r.right() - 18.0, r.center().y), Align2::RIGHT_CENTER, fmt_ms(t.duration_ms as f64), f_mono(12.0), dim());
         if liked || hovered {
             let col = if liked { accent } else if heart.hovered() { WHITE } else { dim() };
@@ -404,16 +447,20 @@ impl App {
         let (r, _) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::hover());
         let x0 = r.left() + 106.0;
         let usable = w - 106.0 - 110.0;
-        let cols: [(&str, u8, Pos2, Align2); 4] = [
+        let tw = usable * 0.56;
+        let mut cols: Vec<(&str, u8, Pos2, Align2)> = vec![
             ("#", 0, Pos2::new(r.left() + 22.0, r.center().y), Align2::CENTER_CENTER),
             ("BAŞLIK", 1, Pos2::new(x0, r.center().y), Align2::LEFT_CENTER),
-            ("ALBÜM", 3, Pos2::new(x0 + usable * 0.56, r.center().y), Align2::LEFT_CENTER),
+            ("ALBÜM", 3, Pos2::new(x0 + tw, r.center().y), Align2::LEFT_CENTER),
             ("SÜRE", 4, Pos2::new(r.right() - 18.0, r.center().y), Align2::RIGHT_CENTER),
         ];
+        if self.show_added {
+            cols.push(("EKLENME TARİHİ", 5, Pos2::new(x0 + tw + (usable - tw) * 0.58, r.center().y), Align2::LEFT_CENTER));
+        }
         for (label, key, pos, align) in cols {
             let on = self.table_sort == key && key != 0;
             let text = if on { format!("{label} ▾") } else { label.to_string() };
-            let rect = align.anchor_size(pos, Vec2::new(70.0, 26.0));
+            let rect = align.anchor_size(pos, Vec2::new(if key == 5 { 120.0 } else { 70.0 }, 26.0));
             let resp = ui.interact(rect, ui.make_persistent_id(("th", label)), Sense::click());
             let g = kicker(ui, &text, 10.5, if on || resp.hovered() { WHITE } else { faint() });
             ui.painter().galley(align.anchor_size(pos, g.size()).min, g, WHITE);
@@ -448,6 +495,7 @@ impl App {
                 1 => v.sort_by_key(|t| t.name.to_lowercase()),
                 3 => v.sort_by_key(|t| t.album.to_lowercase()),
                 4 => v.sort_by_key(|t| std::cmp::Reverse(t.duration_ms)),
+                5 => v.sort_by_key(|t| crate::webapi::added_at(&t.uri).unwrap_or(0)),
                 _ => {}
             }
             v
@@ -750,7 +798,10 @@ impl App {
         let api = self.api.clone();
         let store = api.store.lock().unwrap();
         let ctx = format!("spotify:user:{}:collection", store.user_id);
-        let sub = format!("{} · {} şarkı{}", store.user_name, store.liked_total, if store.liked_loading { " · yükleniyor…" } else { "" });
+        let total_ms: u64 = store.liked.iter().map(|t| t.duration_ms).sum();
+        let mins = total_ms / 60_000;
+        let dur = if mins >= 60 { format!("{} sa. {} dk.", mins / 60, mins % 60) } else { format!("{mins} dk.") };
+        let sub = format!("{} · {} şarkı, {}{}", store.user_name, store.liked_total, dur, if store.liked_loading { " · yükleniyor…" } else { "" });
         let ctx_playing = st.playing() && st.context.eq_ignore_ascii_case("Liked Songs");
         let (play, shuffle, _) = self.header(ui, None, false, "ÇALMA LİSTESİ", "Beğenilen Şarkılar", &sub, ctx_playing);
         if play {
@@ -767,8 +818,134 @@ impl App {
         if let Some(e) = store.errors.get("liked") {
             ui.label(egui::RichText::new(e).font(f_reg(14.0)).color(Color32::from_rgb(255, 150, 150)));
         }
+        // mood chips from what the DJ engine has learnt about each track
+        if self.feats.0.elapsed() > Duration::from_secs(30) {
+            self.feats = (Instant::now(), crate::dj::load_features());
+        }
+        let chips: [(&str, u8); 5] = [("Tümü", 0), ("Enerjik", 1), ("Sakin", 2), ("Hızlı", 3), ("Yavaş", 4)];
+        let known = store.liked.iter().filter(|t| self.feats.1.contains_key(&t.uri)).count();
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (label, k) in chips {
+                let sel = self.liked_chip == k;
+                let g = wrapped(ui, label, f_semi(13.0), if sel { Color32::from_rgb(16, 14, 22) } else { WHITE }, 200.0, 1);
+                let (r, resp) = ui.allocate_exact_size(g.size() + Vec2::new(26.0, 14.0), Sense::click());
+                ui.painter().rect_filled(r, r.height() / 2.0, if sel { WHITE } else { Color32::from_white_alpha(if resp.hovered() { 36 } else { 20 }) });
+                ui.painter().galley(r.min + Vec2::new(13.0, 7.0), g, WHITE);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.liked_chip = if sel { 0 } else { k };
+                }
+                ui.add_space(4.0);
+            }
+            if self.liked_chip != 0 {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(format!("{known} şarkı ölçüldü — dinledikçe artar")).font(f_reg(12.0)).color(faint()));
+            }
+        });
+        ui.add_space(6.0);
+        let chip = self.liked_chip;
+        let feats = &self.feats.1;
+        let rows: Vec<TrackRow> = if chip == 0 {
+            Vec::new()
+        } else {
+            store
+                .liked
+                .iter()
+                .filter(|t| {
+                    feats.get(&t.uri).is_some_and(|f| match chip {
+                        1 => f.energy >= 0.6,
+                        2 => f.energy <= 0.4,
+                        3 => f.bpm >= 125.0,
+                        _ => f.bpm > 0.0 && f.bpm <= 95.0,
+                    })
+                })
+                .cloned()
+                .collect()
+        };
         let rc = RowCtx { liked: &store.liked_set, playlists: &store.playlists, from_pl: None, reorder: false };
-        self.track_table(ui, "liked", &store.liked, Some(&ctx), current, &rc);
+        self.show_added = true;
+        if chip == 0 {
+            self.track_table(ui, "liked", &store.liked, Some(&ctx), current, &rc);
+        } else {
+            self.track_table(ui, &format!("liked-{chip}"), &rows, Some(&ctx), current, &rc);
+        }
+        self.show_added = false;
+    }
+
+    /// Profile: picture, counts, this month's top artists and tracks, playlists.
+    fn profile(&mut self, ui: &mut egui::Ui, current: &str) {
+        self.api.load_profile();
+        let api = self.api.clone();
+        let store = api.store.lock().unwrap();
+        let owned: Vec<Card> = store.playlists.iter().filter(|c| c.owned).cloned().collect();
+        let sub = format!("{} çalma listesi · {} takipçi · Takip edilenler: {}", owned.len(), store.followers, store.following_total);
+        let (name, img) = (store.user_name.clone(), store.user_image.clone());
+        let artists = store.top_artists_month.clone();
+        let tracks = store.top_tracks_month.clone();
+        let loading = store.profile_loading;
+        let liked_set = store.liked_set.clone();
+        let pls = store.playlists.clone();
+        let uid = store.user_id.clone();
+        drop(store);
+        egui::ScrollArea::vertical().id_salt("profile").auto_shrink([false, false]).show(ui, |ui| {
+            let w = ui.available_width();
+            let (r, _) = ui.allocate_exact_size(Vec2::new(w, 220.0), Sense::hover());
+            let art = Rect::from_min_size(r.min + Vec2::new(0.0, 8.0), Vec2::splat(200.0));
+            if img.is_empty() {
+                ui.painter().circle_filled(art.center(), 100.0, Color32::from_white_alpha(30));
+                ui.painter().text(art.center(), Align2::CENTER_CENTER, name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), f_serif(80.0), WHITE);
+            } else {
+                self.img_lift(ui, &img, art, 100.0, 1.0);
+            }
+            let x = art.right() + 34.0;
+            let g = kicker(ui, "PROFİL", 11.0, dim());
+            ui.painter().galley(Pos2::new(x, art.top() + 40.0), g, WHITE);
+            let g = wrapped(ui, &name, f_serif(64.0), WHITE, r.right() - x, 1);
+            let th = g.size().y;
+            ui.painter().galley(Pos2::new(x - 2.0, art.top() + 58.0), g, WHITE);
+            let g = wrapped(ui, &sub, f_reg(15.0), dim(), r.right() - x, 1);
+            ui.painter().galley(Pos2::new(x, art.top() + 66.0 + th), g, WHITE);
+
+            section(ui, "Bu ayın en çok dinlenen sanatçıları");
+            ui.label(egui::RichText::new("Yalnızca sana görünür").font(f_reg(13.0)).color(faint()));
+            ui.add_space(8.0);
+            if artists.is_empty() {
+                ui.label(egui::RichText::new(if loading { "Yükleniyor…" } else { "Bu ay için yeterli dinleme yok" }).font(f_reg(14.0)).color(dim()));
+            }
+            self.card_grid(ui, "prof-art", &artists, 6, &uid);
+
+            section(ui, "Bu ayın en çok dinlenen parçaları");
+            ui.label(egui::RichText::new("Yalnızca sana görünür").font(f_reg(13.0)).color(faint()));
+            ui.add_space(8.0);
+            let rc = RowCtx { liked: &liked_set, playlists: &pls, from_pl: None, reorder: false };
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut play = None;
+            for (i, t) in tracks.iter().enumerate() {
+                if let RowEv::Play = self.track_row(ui, i, t, current, &rc) {
+                    play = Some(i);
+                }
+            }
+            if let Some(i) = play {
+                self.play_row(&tracks, i, None);
+            }
+            ui.spacing_mut().item_spacing.y = 8.0;
+
+            if !owned.is_empty() {
+                section(ui, "Çalma listelerin");
+                self.card_grid(ui, "prof-pl", &owned, usize::MAX, &uid);
+            }
+            ui.add_space(30.0);
+        });
+    }
+
+    fn recent_page(&mut self, ui: &mut egui::Ui, current: &str) {
+        let api = self.api.clone();
+        let store = api.store.lock().unwrap();
+        ui.label(egui::RichText::new("Son çalınanlar").font(f_serif(42.0)).color(WHITE));
+        ui.add_space(12.0);
+        let rows = store.recent.clone();
+        let rc = RowCtx { liked: &store.liked_set, playlists: &store.playlists, from_pl: None, reorder: false };
+        self.track_table(ui, "recent", &rows, None, current, &rc);
     }
 
     fn open_page(&mut self, ui: &mut egui::Ui, _body: Rect, kind: Kind, id: &str, current: &str, st: &soloist::State) {
@@ -846,8 +1023,26 @@ impl App {
         match kind {
             Kind::Artist => {
                 let cards = page.cards.clone();
+                let popular = page.tracks.clone();
+                let liked_set = store.liked_set.clone();
+                let pls = store.playlists.clone();
                 drop(store);
                 egui::ScrollArea::vertical().id_salt(("artist", id)).auto_shrink([false, false]).show(ui, |ui| {
+                    if !popular.is_empty() {
+                        section(ui, "Popüler");
+                        let rc = RowCtx { liked: &liked_set, playlists: &pls, from_pl: None, reorder: false };
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let mut play = None;
+                        for (i, t) in popular.iter().enumerate() {
+                            if let RowEv::Play = self.track_row(ui, i, t, current, &rc) {
+                                play = Some(i);
+                            }
+                        }
+                        if let Some(i) = play {
+                            self.play_row(&popular, i, None);
+                        }
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                    }
                     section(ui, "Diskografi");
                     self.card_grid(ui, &format!("disc-{id}"), &cards, usize::MAX, "");
                     ui.add_space(30.0);

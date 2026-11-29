@@ -219,6 +219,8 @@ pub enum View {
     Show(String),
     Stats,
     Settings,
+    Profile,
+    Recent,
 }
 
 /// Work collected while drawing (the store lock is held then) and run after.
@@ -323,6 +325,10 @@ pub struct App {
     np_leave: Option<Instant>,
     mixes: Arc<mixes::Mixes>,
     mixes_started: bool,
+    /// liked page: show the "added" column; mood chip filter
+    show_added: bool,
+    liked_chip: u8,
+    feats: (Instant, std::collections::HashMap<String, dj::Feat>),
 }
 
 impl App {
@@ -453,6 +459,9 @@ impl App {
             np_leave: None,
             mixes: Arc::new(mixes::Mixes::new(api_for_pods.clone(), cc.egui_ctx.clone())),
             mixes_started: false,
+            show_added: false,
+            liked_chip: 0,
+            feats: (Instant::now() - Duration::from_secs(3600), std::collections::HashMap::new()),
             soloist_days: {
                 let slot = Arc::new(Mutex::new(None));
                 let s2 = slot.clone();
@@ -906,6 +915,25 @@ impl App {
         let on = self.view == View::Settings;
         if icon_btn(ui, "nav-settings", Pos2::new(side.right() - 30.0, side.top() + 34.0), 16.0, menus::I_SETTINGS, 15.0, if on { WHITE } else { dim() }) {
             self.acts.push(Act::Go(View::Settings));
+        }
+        // account avatar → account menu
+        let (img_url, uname) = {
+            let s = self.api.store.lock().unwrap();
+            (s.user_image.clone(), s.user_name.clone())
+        };
+        let av = Rect::from_center_size(Pos2::new(side.right() - 66.0, side.top() + 34.0), Vec2::splat(28.0));
+        let aresp = ui.interact(av.expand(3.0), ui.make_persistent_id("nav-avatar"), Sense::click());
+        if img_url.is_empty() {
+            ui.painter().circle_filled(av.center(), 14.0, Color32::from_white_alpha(40));
+            ui.painter().text(av.center(), Align2::CENTER_CENTER, uname.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), f_semi(13.0), WHITE);
+        } else {
+            self.img(ui, &img_url, 64, av, 14.0);
+        }
+        if aresp.hovered() || self.view == View::Profile {
+            ui.painter().circle_stroke(av.center(), 15.5, egui::Stroke::new(1.5, Color32::from_white_alpha(160)));
+        }
+        if aresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.acts.push(Act::Pop(menus::Pop::Account(Pos2::new(av.left() - 120.0, av.bottom()))));
         }
         p.line_segment([Pos2::new(side.right() + 2.0, side.top() + 16.0), Pos2::new(side.right() + 2.0, side.bottom() - 8.0)], egui::Stroke::new(1.0, Color32::from_white_alpha(22)));
 

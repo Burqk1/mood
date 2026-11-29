@@ -25,6 +25,7 @@ pub enum Pop {
     More(Pos2),
     /// opens downward from the anchor
     Playlist(Pos2, String, String),
+    Account(Pos2),
 }
 
 #[derive(Clone)]
@@ -74,6 +75,8 @@ pub(crate) enum PA {
     Level,
     Analyze,
     Endless,
+    Url(String),
+    Logout,
     AccentAuto,
     AccentPin,
     AccentPick,
@@ -193,6 +196,14 @@ impl App {
                 v.push(item(I_MINI, "Mini oynatıcı", PA::Mini));
                 v.push(item(I_SETTINGS, "Ayarlar", PA::Go(View::Settings)));
             }
+            Pop::Account(_) => {
+                v.push(item(I_LINK, "Hesap  ↗", PA::Url("https://www.spotify.com/account/overview/".into())));
+                v.push(item(I_PEOPLE, "Profil", PA::Go(View::Profile)));
+                v.push(item(I_TIMER, "Son çalınanlar", PA::Go(View::Recent)));
+                v.push(item(I_LINK, "Destek  ↗", PA::Url("https://support.spotify.com/tr/".into())));
+                v.push(item(I_SETTINGS, "Ayarlar", PA::Go(View::Settings)));
+                v.push(item(I_DELETE, "Oturumu kapat", PA::Logout));
+            }
             Pop::Playlist(_, id, name) => {
                 v.push(item(I_EDIT, "Yeniden adlandır", PA::Rename(id.clone(), name.clone())));
                 v.push(item(I_LINK, "Bağlantıyı kopyala", PA::Copy(format!("https://open.spotify.com/playlist/{id}"))));
@@ -217,14 +228,14 @@ impl App {
                 let ph = h.min(room);
                 (a.y - 14.0 - ph, ph)
             }
-            Pop::Playlist(a, ..) => {
+            Pop::Playlist(a, ..) | Pop::Account(a) => {
                 let room = (screen.bottom() - 8.0 - (a.y + 8.0)).max(160.0);
                 (a.y + 8.0, h.min(room))
             }
         };
         let x = match &p {
             Pop::Devices(a) | Pop::More(a) => a.x - w / 2.0,
-            Pop::Playlist(a, ..) => a.x,
+            Pop::Playlist(a, ..) | Pop::Account(a) => a.x,
         }
         .clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0));
         let panel = Rect::from_min_size(Pos2::new(x, top.max(screen.top() + 8.0)), Vec2::new(w, ph));
@@ -355,6 +366,13 @@ impl App {
             PA::Visualizer => {
                 self.settings.visualizer = !self.settings.visualizer;
                 self.settings.save();
+            }
+            PA::Url(u) => crate::webapi::open_browser(&u),
+            PA::Logout => {
+                self.api.logout();
+                self.view = View::Home;
+                self.back.clear();
+                self.api.toast("Spotify oturumu kapatıldı".into());
             }
             PA::Level => {
                 self.settings.level = !self.settings.level;

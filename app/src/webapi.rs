@@ -102,6 +102,12 @@ pub struct SearchRes {
 
 #[derive(Default)]
 pub struct Store {
+    pub user_image: String,
+    pub followers: u64,
+    pub following_total: u64,
+    pub top_artists_month: Vec<Card>,
+    pub top_tracks_month: Vec<TrackRow>,
+    pub profile_loading: bool,
     pub logged_in: bool,
     pub logging_in: bool,
     pub user_name: String,
@@ -227,6 +233,49 @@ fn unplayable_set() -> &'static Mutex<std::collections::HashSet<String>> {
     S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
 }
 
+fn added_map() -> &'static Mutex<HashMap<String, i64>> {
+    static S: std::sync::OnceLock<Mutex<HashMap<String, i64>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| Mutex::new(HashMap::new()))
+}
+fn explicit_set() -> &'static Mutex<std::collections::HashSet<String>> {
+    static S: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+}
+
+/// When a liked/playlist track was added (unix seconds).
+pub fn added_at(uri: &str) -> Option<i64> {
+    added_map().lock().ok()?.get(uri).copied()
+}
+pub fn is_explicit(uri: &str) -> bool {
+    explicit_set().lock().map(|s| s.contains(uri)).unwrap_or(false)
+}
+
+/// "2026-11-29T03:12:45Z" → unix seconds (UTC).
+pub fn parse_iso(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 19 {
+        return None;
+    }
+    let n = |a: usize, l: usize| s.get(a..a + l)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, se) = (n(0, 4)?, n(5, 2)?, n(8, 2)?, n(11, 2)?, n(14, 2)?, n(17, 2)?);
+    // days from civil (Howard Hinnant)
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * (mo + if mo > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + h * 3600 + mi * 60 + se)
+}
+
+fn note_item(item: &Value) {
+    if let (Some(u), Some(t)) = (item["track"]["uri"].as_str(), item["added_at"].as_str().and_then(parse_iso)) {
+        if let Ok(mut m) = added_map().lock() {
+            m.insert(u.to_string(), t);
+        }
+    }
+}
+
 /// Tracks Spotify reports as not playable here (removed, region-locked…).
 pub fn is_unplayable(uri: &str) -> bool {
     unplayable_set().lock().map(|s| s.contains(uri)).unwrap_or(false)
@@ -236,6 +285,11 @@ pub fn track_of(t: &Value) -> Option<TrackRow> {
     let uri = t["uri"].as_str()?;
     if !uri.starts_with("spotify:track:") && !uri.starts_with("spotify:episode:") {
         return None;
+    }
+    if t["explicit"].as_bool() == Some(true) {
+        if let Ok(mut s) = explicit_set().lock() {
+            s.insert(uri.to_string());
+        }
     }
     // only present when the request carries market=from_token
     if let Ok(mut s) = unplayable_set().lock() {
@@ -501,6 +555,8 @@ impl Api {
                 let mut s = api.store.lock().unwrap();
                 s.user_name = me["display_name"].as_str().unwrap_or("").to_string();
                 s.user_id = me["id"].as_str().unwrap_or("").to_string();
+                s.user_image = best_image(&me["images"], 300);
+                s.followers = me["followers"]["total"].as_u64().unwrap_or(0);
             }
             api.load_playlists();
         });
@@ -531,10 +587,35 @@ impl Api {
             match api.get("/me/following?type=artist&limit=50") {
                 Ok(v) => {
                     let c: Vec<Card> = v["artists"]["items"].as_array().map(|a| a.iter().filter_map(|x| card_of(x, Kind::Artist, "")).collect()).unwrap_or_default();
-                    api.store.lock().unwrap().artists = c;
+                    let mut s = api.store.lock().unwrap();
+                    s.following_total = v["artists"]["total"].as_u64().unwrap_or(c.len() as u64);
+                    s.artists = c;
                 }
                 Err(e) => api.set_err("artists", e),
             }
+        });
+    }
+
+    /// Profile page data: this month's top artists and tracks.
+    pub fn load_profile(self: &Arc<Self>) {
+        {
+            let mut s = self.store.lock().unwrap();
+            if s.profile_loading || !s.top_tracks_month.is_empty() {
+                return;
+            }
+            s.profile_loading = true;
+        }
+        self.spawn(|api| {
+            if let Ok(v) = api.get("/me/top/artists?limit=10&time_range=short_term") {
+                let c: Vec<Card> = v["items"].as_array().map(|a| a.iter().filter_map(|x| card_of(x, Kind::Artist, "")).collect()).unwrap_or_default();
+                api.store.lock().unwrap().top_artists_month = c;
+            }
+            if let Ok(v) = api.get("/me/top/tracks?limit=10&time_range=short_term&market=from_token") {
+                let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().filter_map(track_of).collect()).unwrap_or_default();
+                api.store.lock().unwrap().top_tracks_month = rows;
+            }
+            api.store.lock().unwrap().profile_loading = false;
+            api.ctx.request_repaint();
         });
     }
 
@@ -571,7 +652,7 @@ impl Api {
         loop {
             match self.get(&url) {
                 Ok(v) => {
-                    let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().filter_map(|i| track_of(&i["track"])).collect()).unwrap_or_default();
+                    let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().inspect(|i| note_item(i)).filter_map(|i| track_of(&i["track"])).collect()).unwrap_or_default();
                     {
                         let mut s = self.store.lock().unwrap();
                         s.liked_total = v["total"].as_u64().unwrap_or(0) as usize;
@@ -693,11 +774,17 @@ impl Api {
         let mut p = Page {
             kind: Kind::Artist,
             title: v["name"].as_str().unwrap_or("").to_string(),
-            sub: v["followers"]["total"].as_u64().map(|f| format!("{f} takipçi")).unwrap_or_default(),
+            sub: String::new(),
             image: best_image(&v["images"], 300),
             uri: v["uri"].as_str().unwrap_or("").to_string(),
             ..Default::default()
         };
+        // popular tracks: /artists/{id}/top-tracks is closed for this app; the
+        // search ranks an artist's tracks by popularity
+        let name = p.title.clone();
+        if let Ok(s) = self.get(&format!("/search?type=track&limit=10&market=from_token&q={}", enc(&format!("artist:\"{name}\"")))) {
+            p.tracks = s["tracks"]["items"].as_array().map(|a| a.iter().filter_map(track_of).filter(|t| t.artists.iter().any(|x| x.1 == id)).collect()).unwrap_or_default();
+        }
         // this endpoint now allows at most 10 per page: follow `next` a few pages
         let mut url = format!("/artists/{id}/albums?include_groups=album,single,compilation&limit=10");
         for _ in 0..6 {
@@ -717,6 +804,8 @@ impl Api {
                 }
             }
         }
+        let singles = p.cards.len();
+        p.sub = if singles > 0 { format!("{singles} albüm ve single") } else { String::new() };
         Ok(p)
     }
 
@@ -968,8 +1057,8 @@ impl Api {
                     }
                 }
             }
-            if let Ok(v) = api.get(&format!("/artists/{artist_id}/top-tracks")) {
-                push(&mut uris, &v, "/tracks");
+            if let Ok(v) = api.get(&format!("/search?type=track&limit=10&market=from_token&q={}", enc(&format!("artist:\"{name}\"")))) {
+                push(&mut uris, &v, "/tracks/items");
             }
             let top_n = uris.len();
             if let Ok(a) = api.get(&format!("/artists/{artist_id}")) {
