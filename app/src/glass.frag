@@ -22,6 +22,7 @@ uniform vec4 u_box[8];
 uniform float u_rad[8];
 uniform vec2 u_mouse;
 uniform float u_time;
+uniform int u_mode;        // 0 = whole scene, 1 = only the glass boxes (+ shadow) for popups
 
 const float REFR = 22.0;   // rim displacement (points)
 const float BEZEL = 20.0;  // rim width (points)
@@ -95,6 +96,14 @@ void main() {
     vec2 fc = gl_FragCoord.xy - u_org;
     vec2 p = vec2(fc.x, u_res.y - fc.y);
     float d = scene(p);
+    if (u_mode == 1 && d > 2.0) {
+        // popup layer: leave the page alone, only cast a soft shadow
+        float dsh = scene(p - vec2(0.0, 12.0 * u_scale));
+        float a = 0.5 * exp(-max(dsh, 0.0) / (26.0 * u_scale));
+        if (a < 0.01) discard;
+        frag = vec4(0.0, 0.0, 0.0, a);
+        return;
+    }
 
     vec3 outside = content(p, 0.0);
     // fine grain against banding in the dark gradients
@@ -122,6 +131,7 @@ void main() {
     g = mix(g, g * tone, 0.3);
     // adaptive legibility: darken more when what is behind is bright
     g = mix(g, vec3(0.06, 0.06, 0.08), 0.16 + 0.32 * smoothstep(0.25, 0.75, l));
+    if (u_mode == 1) g = mix(g, vec3(0.05, 0.05, 0.06), 0.30);   // menus carry dense text
 
     vec2 L = vec2(cos(2.2), -sin(2.2));
     float rim = exp(-depth / (1.7 * u_scale));

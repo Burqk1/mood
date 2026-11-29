@@ -32,6 +32,8 @@ pub enum Dialog {
     Rename(String, String, bool),
     Delete(String, String),
     Discord(String, bool),
+    /// (chosen, colour before the dialog opened)
+    Color([f32; 3], [f32; 3]),
 }
 
 #[derive(Clone)]
@@ -68,6 +70,9 @@ enum PA {
     Out(Option<String>),
     BitPerfect,
     Visualizer,
+    AccentAuto,
+    AccentPin,
+    AccentPick,
 }
 
 struct Item {
@@ -101,7 +106,12 @@ pub fn open_uri(uri: &str) {
     let _ = std::process::Command::new("cmd").args(["/c", "start", "", uri]).creation_flags(0x0800_0000).spawn();
 }
 
-fn glass_panel(ui: &egui::Ui, panel: Rect, accent: [f32; 3]) {
+fn glass_panel(ui: &egui::Ui, panel: Rect, _accent: [f32; 3]) {
+    crate::glass_under(ui, panel, 18.0);
+}
+
+#[allow(dead_code)]
+fn flat_panel(ui: &egui::Ui, panel: Rect, accent: [f32; 3]) {
     let a = accent;
     let tint = crate::panel_tint(a, 250);
     for k in 1..=5 {
@@ -186,6 +196,10 @@ impl App {
                 };
                 v.push(Item { on: self.discord.connected(), ..item(I_PEOPLE, dc, PA::Discord) });
                 v.push(item(I_MINI, "Mini oynatıcı", PA::Mini));
+                v.push(head("TEMA RENGİ"));
+                v.push(Item { on: self.settings.accent.is_none(), ..item(I_MUSIC, "Kapak fotoğrafına göre", PA::AccentAuto) });
+                v.push(Item { on: self.settings.accent.is_some(), ..item(I_CHECK, if self.settings.accent.is_some() { "Sabit renk (şu anki)" } else { "Bu rengi sabitle" }, PA::AccentPin) });
+                v.push(item(I_EDIT, "Renk seç…", PA::AccentPick));
                 v.push(head("UYGULAMA"));
                 v.push(Item { on: self.settings.close_to_tray, ..item(I_MINI, "Kapatınca tepside çalmaya devam et", PA::TrayClose) });
                 v.push(Item { on: crate::tray::autostart_enabled(), ..item(I_REFRESH, "Windows ile başlat", PA::Autostart) });
@@ -346,6 +360,18 @@ impl App {
                 self.settings.visualizer = !self.settings.visualizer;
                 self.settings.save();
             }
+            PA::AccentAuto => {
+                self.settings.accent = None;
+                self.settings.save();
+                self.cover_url.clear(); // reload the cover → its colour fades back in
+                self.api.toast("Renk yeniden kapağa göre değişecek".into());
+            }
+            PA::AccentPin => {
+                self.settings.accent = Some(self.accent);
+                self.settings.save();
+                self.api.toast("Bu renk sabitlendi".into());
+            }
+            PA::AccentPick => self.dialog = Some(Dialog::Color(self.accent, self.accent)),
             PA::TrayClose => {
                 self.settings.close_to_tray = !self.settings.close_to_tray;
                 self.settings.save();
@@ -477,10 +503,11 @@ impl App {
         let Some(mut d) = self.dialog.take() else { return };
         let screen = ui.max_rect();
         let ctx = ui.ctx().clone();
-        let tall = matches!(d, Dialog::Discord(..));
+        let tall = matches!(d, Dialog::Discord(..) | Dialog::Color(..));
         let panel = Rect::from_center_size(screen.center() - Vec2::new(0.0, 40.0), Vec2::new(440.0, if tall { 236.0 } else { 196.0 }));
         let accent = self.accent;
         let mut done: Option<bool> = None; // Some(true) = confirm
+        let mut preview: Option<[f32; 3]> = None;
         egui::Area::new(egui::Id::new("dialog-layer")).order(egui::Order::Foreground).fixed_pos(screen.min).interactable(true).show(&ctx, |ui| {
             ui.set_min_size(screen.size());
             ui.painter().rect_filled(screen, 0.0, Color32::from_black_alpha(130));
@@ -494,10 +521,41 @@ impl App {
                 Dialog::Rename(..) => ("Listeyi yeniden adlandır", "Kaydet", false),
                 Dialog::Delete(..) => ("Liste silinsin mi?", "Sil", true),
                 Dialog::Discord(..) => ("Discord'da “Dinliyor” göster", "Kaydet", false),
+                Dialog::Color(..) => ("Tema rengi", "Sabitle", false),
             };
             ui.painter().text(panel.min + Vec2::new(26.0, 34.0), Align2::LEFT_CENTER, title, f_serif(24.0), WHITE);
             let field = Rect::from_min_size(panel.min + Vec2::new(26.0, 64.0), Vec2::new(panel.width() - 52.0, 44.0));
             match &mut d {
+                Dialog::Color(c, _) => {
+                    const PRESETS: [[f32; 3]; 10] = [
+                        [0.93, 0.66, 0.20], [0.95, 0.45, 0.35], [0.92, 0.36, 0.55], [0.75, 0.35, 0.65], [0.55, 0.42, 0.90],
+                        [0.30, 0.55, 0.95], [0.20, 0.72, 0.80], [0.35, 0.78, 0.50], [0.80, 0.80, 0.82], [0.62, 0.56, 0.48],
+                    ];
+                    let n = PRESETS.len() as f32;
+                    let step = (field.width() / n).min(38.0);
+                    for (i, p) in PRESETS.iter().enumerate() {
+                        let cpos = Pos2::new(field.left() + step * (i as f32 + 0.5), field.top() + 16.0);
+                        let resp = ui.interact(Rect::from_center_size(cpos, Vec2::splat(30.0)), egui::Id::new(("swatch", i)), Sense::click());
+                        let sel = (0..3).all(|k| (p[k] - c[k]).abs() < 0.01);
+                        if sel || resp.hovered() {
+                            ui.painter().circle_stroke(cpos, 15.0, egui::Stroke::new(2.0, WHITE));
+                        }
+                        ui.painter().circle_filled(cpos, 12.0, rgb(*p));
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            *c = *p;
+                            preview = Some(*p);
+                        }
+                    }
+                    let row = Rect::from_min_size(Pos2::new(field.left(), field.top() + 42.0), Vec2::new(field.width(), 36.0));
+                    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row));
+                    child.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Özel renk").font(f_semi(13.5)).color(dim()));
+                        ui.add_space(8.0);
+                        if ui.color_edit_button_rgb(c).changed() {
+                            preview = Some(*c);
+                        }
+                    });
+                }
                 Dialog::Discord(text, focused) => {
                     let g = wrapped(ui, "discord.com/developers/applications → New Application (adı “Müzik” olsun) → Application ID'yi kopyala ve buraya yapıştır.", f_reg(13.0), dim(), field.width(), 2);
                     ui.painter().galley(field.min - Vec2::new(0.0, 4.0), g, WHITE);
@@ -553,9 +611,17 @@ impl App {
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
             done = Some(false);
         }
+        if let Some(c) = preview {
+            self.accent = c;
+            self.accent_fade = None;
+        }
         match done {
             None => self.dialog = Some(d),
-            Some(false) => {}
+            Some(false) => {
+                if let Dialog::Color(_, prev) = d {
+                    self.accent = prev;
+                }
+            }
             Some(true) => match d {
                 Dialog::Create(t, _) if !t.trim().is_empty() => self.api.create_playlist(t.trim().to_string()),
                 Dialog::Rename(id, t, _) if !t.trim().is_empty() => self.api.rename_playlist(id, t.trim().to_string()),
@@ -564,6 +630,12 @@ impl App {
                         self.view = self.back.pop().unwrap_or(View::Home);
                     }
                     self.api.delete_playlist(id);
+                }
+                Dialog::Color(c, _) => {
+                    self.accent = c;
+                    self.settings.accent = Some(c);
+                    self.settings.save();
+                    self.api.toast("Tema rengi sabitlendi".into());
                 }
                 Dialog::Discord(t, _) => {
                     if self.discord.set_client_id(t.trim()) {

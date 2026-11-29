@@ -23,6 +23,8 @@ pub struct Frame {
     pub base: [f32; 3],
     pub mouse: Option<Pos2>,
     pub time: f32,
+    /// draw only the glass boxes (popup layers above the page)
+    pub glass_only: bool,
 }
 
 pub struct Upload {
@@ -114,6 +116,7 @@ impl Gl {
             gl.uniform_2_f32(loc("u_org").as_ref(), vp.left_px as f32, vp.from_bottom_px as f32);
             gl.uniform_1_f32(loc("u_scale").as_ref(), k);
             gl.uniform_1_f32(loc("u_time").as_ref(), f.time);
+            gl.uniform_1_i32(loc("u_mode").as_ref(), f.glass_only as i32);
             gl.uniform_4_f32(loc("u_art").as_ref(), (f.art[0] - o.x) * k, (f.art[1] - o.y) * k, f.art[2] * k, f.art[3] * k);
             gl.uniform_1_f32(loc("u_art_r").as_ref(), f.art_r * k);
             gl.uniform_3_f32(loc("u_accent").as_ref(), f.accent[0], f.accent[1], f.accent[2]);

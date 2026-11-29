@@ -13,11 +13,13 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// real spectrum/VU from WASAPI loopback
     pub visualizer: bool,
+    /// fixed theme colour; None = follow the album cover
+    pub accent: Option<[f32; 3]>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true }
+        Settings { fade: false, bitperfect: false, audio_device: None, close_to_tray: true, visualizer: true, accent: None }
     }
 }
 
@@ -35,6 +37,7 @@ impl Settings {
             audio_device: v["audio_device"].as_str().filter(|s| !s.is_empty()).map(String::from),
             close_to_tray: v["close_to_tray"].as_bool().unwrap_or(d.close_to_tray),
             visualizer: v["visualizer"].as_bool().unwrap_or(d.visualizer),
+            accent: v["accent"].as_array().filter(|a| a.len() == 3).map(|a| [a[0].as_f64().unwrap_or(0.5) as f32, a[1].as_f64().unwrap_or(0.5) as f32, a[2].as_f64().unwrap_or(0.5) as f32]),
         }
     }
 
@@ -45,6 +48,7 @@ impl Settings {
             "audio_device": self.audio_device.clone().unwrap_or_default(),
             "close_to_tray": self.close_to_tray,
             "visualizer": self.visualizer,
+            "accent": self.accent.map(|a| json!([a[0], a[1], a[2]])).unwrap_or(Value::Null),
         });
         let p = path();
         if let Some(d) = p.parent() {

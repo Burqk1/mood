@@ -72,6 +72,35 @@ pub fn f_icon(s: f32) -> FontId {
     FontId::new(s, FontFamily::Name("icons".into()))
 }
 
+/// The current scene (shader + frame inputs) so popup layers can draw the
+/// same Liquid Glass under themselves.
+pub struct GlassCtx {
+    pub gl: Arc<Mutex<glass::Gl>>,
+    pub frame: glass::Frame,
+    pub screen: Rect,
+}
+pub static GLASS: Mutex<Option<GlassCtx>> = Mutex::new(None);
+
+/// Paint a Liquid Glass pane for `r` on the layer of `ui` (call before the
+/// layer's content).
+pub fn glass_under(ui: &egui::Ui, r: Rect, rad: f32) {
+    let g = GLASS.lock().unwrap();
+    let Some(c) = g.as_ref() else { return };
+    let mut f = c.frame.clone();
+    f.boxes = vec![[r.center().x, r.center().y, r.width() / 2.0, r.height() / 2.0]];
+    f.rads = vec![rad];
+    f.glass_only = true;
+    let gl = c.gl.clone();
+    let screen = c.screen;
+    let cb = egui_glow::CallbackFn::new(move |info, painter| {
+        gl.lock().unwrap().paint(painter.gl(), &info, &f, None);
+    });
+    let mut p = ui.painter().clone();
+    p.set_clip_rect(screen);
+    p.add(egui::PaintCallback { rect: screen, callback: Arc::new(cb) });
+    p.rect_stroke(r, rad, egui::Stroke::new(1.0, Color32::from_white_alpha(30)), egui::StrokeKind::Inside);
+}
+
 /// set when the user really quits (tray "Çıkış"): close is not turned into hide
 pub static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -339,7 +368,7 @@ impl App {
             cover_slot: Arc::new(Mutex::new(None)),
             cover_url: String::new(),
             has_cover: false,
-            accent: [0.75, 0.35, 0.65],
+            accent: settings::Settings::load().accent.unwrap_or([0.75, 0.35, 0.65]),
             t0: Instant::now(),
             seek_drag: None,
             vol_drag: None,
@@ -533,6 +562,11 @@ pub fn menu_style(ui: &mut egui::Ui) {
     s.button_padding = Vec2::new(14.0, 10.0);
     s.item_spacing.y = 3.0;
     ui.set_min_width(250.0);
+    // egui draws the menu frame transparent; the glass goes under the items
+    let id = ui.layer_id().id;
+    if let Some(r) = ui.ctx().memory(|m| m.area_rect(id)) {
+        glass_under(ui, r, 14.0);
+    }
 }
 
 /// Small frosted play disc shown on hovered cards/tiles.
@@ -1143,7 +1177,10 @@ impl eframe::App for App {
         }
         if let Some(c) = self.cover_slot.lock().unwrap().take() {
             if c.url == self.cover_url {
-                self.accent_fade = Some((self.accent, c.accent, Instant::now()));
+                let target = self.settings.accent.unwrap_or(c.accent);
+                if target != self.accent {
+                    self.accent_fade = Some((self.accent, target, Instant::now()));
+                }
                 self.has_cover = true;
                 *self.upload.lock().unwrap() = Some(glass::Upload { w: c.w, h: c.h, rgba: c.rgba });
             }
@@ -1175,12 +1212,12 @@ impl eframe::App for App {
         if (0..3).any(|i| (self.accent[i] - self.menu_accent[i]).abs() > 0.02) {
             self.menu_accent = self.accent;
             let a = self.accent;
-            let fill = panel_tint(a, 255);
+            let fill = panel_tint(a, 70);
             let hover = Color32::from_rgba_unmultiplied((a[0] * 255.0) as u8, (a[1] * 255.0) as u8, (a[2] * 255.0) as u8, 70);
             ctx.all_styles_mut(|s| {
                 s.visuals.window_fill = fill;
                 s.visuals.window_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(52));
-                s.visuals.popup_shadow = egui::epaint::Shadow { offset: [0, 12], blur: 34, spread: 2, color: Color32::from_black_alpha(170) };
+                s.visuals.popup_shadow = egui::epaint::Shadow::NONE;
                 s.visuals.widgets.hovered.weak_bg_fill = hover;
                 s.visuals.widgets.open.weak_bg_fill = hover;
                 s.visuals.widgets.active.weak_bg_fill = hover.gamma_multiply(1.4);
@@ -1325,7 +1362,9 @@ impl eframe::App for App {
             base: [0.07, 0.07, 0.075],
             mouse: ctx.input(|i| i.pointer.hover_pos()),
             time: self.t0.elapsed().as_secs_f32(),
+            glass_only: false,
         };
+        *GLASS.lock().unwrap() = Some(GlassCtx { gl: self.gl.clone(), frame: frame.clone(), screen: rect });
         let gl = self.gl.clone();
         let upload = self.upload.clone();
         let cb = egui_glow::CallbackFn::new(move |info, painter| {
