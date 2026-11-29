@@ -122,6 +122,8 @@ pub struct Store {
     pub albums: Vec<Card>,
     pub artists: Vec<Card>,
     pub recent: Vec<TrackRow>,
+    /// played_at (unix ms) for each `recent` row
+    pub recent_at: Vec<i64>,
     pub top_artists: Vec<Card>,
     pub pages: HashMap<String, Page>,
     pub search: Option<(String, SearchRes)>,
@@ -892,8 +894,16 @@ impl Api {
         match self.get("/me/player/recently-played?limit=40") {
             Ok(v) => {
                 let mut seen = std::collections::HashSet::new();
-                let rows: Vec<TrackRow> = v["items"].as_array().map(|a| a.iter().filter_map(|i| track_of(&i["track"])).filter(|t| seen.insert(t.uri.clone())).collect()).unwrap_or_default();
-                self.store.lock().unwrap().recent = rows;
+                let (mut rows, mut at) = (Vec::new(), Vec::new());
+                for i in v["items"].as_array().map(|a| a.as_slice()).unwrap_or_default() {
+                    if let Some(t) = track_of(&i["track"]).filter(|t| seen.insert(t.uri.clone())) {
+                        rows.push(t);
+                        at.push(i["played_at"].as_str().and_then(parse_iso).map(|s| s * 1000).unwrap_or(0));
+                    }
+                }
+                let mut s = self.store.lock().unwrap();
+                s.recent = rows;
+                s.recent_at = at;
             }
             Err(e) => self.set_err("recent", e),
         }

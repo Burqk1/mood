@@ -89,6 +89,36 @@ pub fn rel_time(ts: i64) -> String {
     }
 }
 
+// ------------------------------------------------------------ recent plays
+
+/// YouTube rows carry the watch link as their uri (same key the player uses).
+fn is_yt_row(r: &TrackRow) -> bool {
+    r.uri.starts_with("https://www.youtube.com/watch?v=")
+}
+
+fn row_track(r: &TrackRow) -> crate::source::Track {
+    if let Some(id) = r.uri.strip_prefix("https://www.youtube.com/watch?v=") {
+        if let Some(e) = crate::history::entries().into_iter().find(|e| e.track.id.id == id) {
+            return e.track;
+        }
+    }
+    r.into()
+}
+
+/// Spotify's recently played + Mood's own history (YouTube), newest first.
+fn merged_recent(spotify: &[TrackRow], at: &[i64]) -> Vec<TrackRow> {
+    let mut all: Vec<(i64, TrackRow)> = spotify.iter().enumerate().map(|(i, r)| (at.get(i).copied().unwrap_or(0), r.clone())).collect();
+    for e in crate::history::entries() {
+        if e.track.id.kind == crate::source::SourceKind::YouTube {
+            let mut r = TrackRow::from(&e.track);
+            r.uri = crate::yt_ui::yt_link(&e.track.id.id);
+            all.push((e.at, r));
+        }
+    }
+    all.sort_by(|a, b| b.0.cmp(&a.0));
+    all.into_iter().map(|x| x.1).collect()
+}
+
 // ------------------------------------------------------------ recent searches
 
 static RECENT_Q: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
@@ -1376,7 +1406,7 @@ impl App {
             return;
         }
         if qt.is_empty() {
-            let recent = store.recent.clone();
+            let recent = merged_recent(&store.recent, &store.recent_at);
             let liked_s: std::collections::HashSet<String> = recent.iter().filter(|t| store.liked_set.contains(&t.uri)).map(|t| t.uri.clone()).collect();
             let pls = store.playlists.clone();
             drop(store);
@@ -1488,7 +1518,14 @@ impl App {
                     }
                 }
                 if let Some(i) = play {
-                    self.play_row(&rows, i, None);
+                    if rows.iter().any(|r| is_yt_row(r)) {
+                        // mixed list: the router plays YouTube rows in the YouTube player
+                        self.router.set_shuffle(false);
+                        let tracks: Vec<crate::source::Track> = rows[i..].iter().map(row_track).collect();
+                        self.router.play(tracks, 0);
+                    } else {
+                        self.play_row(&rows, i, None);
+                    }
                 }
             } else if qs.is_empty() {
                 ui.label(egui::RichText::new("Şarkı, sanatçı, albüm veya çalma listesi ara.").font(f_reg(15.0)).color(dim()));

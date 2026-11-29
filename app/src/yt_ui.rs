@@ -43,6 +43,8 @@ pub struct Fallback {
 
 /// Playback state of the YouTube engine as App drives it.
 pub struct YtDrive {
+    /// video id last written to the listening history
+    pub recorded: String,
     /// the floating player was closed by the user (until Now Playing shows it again)
     pub pip_closed: bool,
     /// a load waiting for Soloist to stop: (track, auto hand-over, since)
@@ -87,6 +89,7 @@ impl Default for YtDrive {
             vol_sent: None,
             paused_soloist: false,
             slot: None,
+            recorded: String::new(),
             pip_closed: false,
             search: Arc::default(),
             search_due: None,
@@ -199,6 +202,13 @@ impl App {
     /// Once per frame, before drawing: player events, router commands,
     /// queued loads, stops and the volume.
     pub(crate) fn yt_frame(&mut self, ctx: &egui::Context, frame: &eframe::Frame, real: &soloist::State) {
+        // Spotify keeps its own history; YouTube plays go to Mood's
+        if let Some(t) = self.yt_now() {
+            if self.ytd.recorded != t.id.id {
+                self.ytd.recorded = t.id.id.clone();
+                crate::history::record(&t);
+            }
+        }
         if self.yt.alive() {
             for ev in self.yt.poll() {
                 self.yt_event(ev);
