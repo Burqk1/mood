@@ -835,17 +835,17 @@ impl App {
                 let gap = 18.0;
                 let cols = ((w + gap) / (170.0 + gap)).floor().max(1.0) as usize;
                 let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-                let (row, _) = ui.allocate_exact_size(Vec2::new(w, cw + 60.0), Sense::hover());
+                let (row, _) = ui.allocate_exact_size(Vec2::new(w, cw + 68.0), Sense::hover());
                 let recent = store.recent.clone();
                 for (i, t) in recent.iter().take(cols).enumerate() {
-                    let r = Rect::from_min_size(row.min + Vec2::new(i as f32 * (cw + gap), 0.0), Vec2::new(cw, cw + 60.0));
+                    let r = Rect::from_min_size(row.min + Vec2::new(i as f32 * (cw + gap), 8.0), Vec2::new(cw, cw + 60.0));
                     let resp = ui.interact(r, ui.make_persistent_id(("recent", i)), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r.expand2(Vec2::new(0.0, 4.0)), 8.0, Color32::from_white_alpha(14));
-                    }
-                    let art = Rect::from_min_size(r.min, Vec2::splat(cw));
+                    // same hover as the other cards: the cover lifts with a tinted shadow
+                    let lift = ui.ctx().animate_bool_with_time(ui.make_persistent_id(("recent-lift", i)), resp.hovered(), 0.18);
+                    let art = Rect::from_min_size(r.min - Vec2::new(0.0, 4.0 * lift), Vec2::splat(cw));
                     let url = if t.image_large.is_empty() { t.image.clone() } else { t.image_large.clone() };
-                    self.img(ui, &url, 300, art, 12.0);
+                    self.img_lift(ui, &url, art, 8.0, 0.35 + 0.65 * lift);
+                    let art = Rect::from_min_size(r.min, Vec2::splat(cw));
                     let playing = t.uri == current;
                     let g = wrapped(ui, &t.name, f_semi(15.0), if playing { accent } else { WHITE }, cw, 1);
                     ui.painter().galley(Pos2::new(r.left(), art.bottom() + 10.0), g, WHITE);

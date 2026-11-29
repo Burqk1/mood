@@ -1,6 +1,6 @@
-<p align="center"><img src="docs/logo.png" width="140" alt="Müzik"></p>
+<p align="center"><img src="docs/logo.png" width="140" alt="Mood"></p>
 
-<h1 align="center">Müzik</h1>
+<h1 align="center">Mood</h1>
 
 <p align="center">
   Windows için hafif, cam görünümlü bir Spotify istemcisi.<br>
@@ -8,7 +8,7 @@
 </p>
 
 <p align="center">
-  <a href="../../releases/latest"><b>⬇ Muzik-Setup.exe'yi indir</b></a> ·
+  <a href="../../releases/latest"><b>⬇ Mood-Setup.exe'yi indir</b></a> ·
   <a href="#kurulum">Kurulum</a> ·
   <a href="#özellikler">Özellikler</a> ·
   <a href="#sık-sorulanlar">SSS</a>
@@ -20,16 +20,16 @@
 
 ## Neden?
 
-Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalışır ve boşta bile 1 GB'tan fazla bellek kullanır. **Müzik** aynı hesabı, aynı kütüphaneyi ve aynı şarkıları; yerel olarak çizilen, Apple'ın Liquid Glass tasarım dilinden ilham alan bir arayüzle sunar.
+Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalışır ve boşta bile 1 GB'tan fazla bellek kullanır. **Mood** aynı hesabı, aynı kütüphaneyi ve aynı şarkıları; yerel olarak çizilen, Apple'ın Liquid Glass tasarım dilinden ilham alan bir arayüzle sunar.
 
-| | **Müzik** (çalarken) | Spotify masaüstü (boşta) |
+| | **Mood** (çalarken) | Spotify masaüstü (boşta) |
 |---|---|---|
 | Açılış | **0,13 sn** | 0,88 sn |
 | Bellek (RAM) | **~200 MB** | ~1.060 MB |
 | İşlemci (30 sn ortalama) | %6,5 tek çekirdek | %7,7 tek çekirdek |
 | Kurulum boyutu | **8 MB** (+31 MB Soloist) | 444 MB |
 
-<sub>Aynı bilgisayarda ölçüldü. Müzik çalarken, Spotify boşta beklerken; yani karşılaştırma Spotify'ın lehine.</sub>
+<sub>Aynı bilgisayarda ölçüldü. Mood çalarken, Spotify boşta beklerken; yani karşılaştırma Spotify'ın lehine.</sub>
 
 ## Ekran görüntüleri
 
@@ -99,12 +99,12 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 
 ## Kurulum
 
-1. [Releases](../../releases/latest) sayfasından **Muzik-Setup.exe**'yi indir ve çalıştır.
-   - Yönetici izni istemez. Program `%LOCALAPPDATA%\Programs\Muzik` klasörüne kurulur; Başlat menüsüne ve masaüstüne kısayol eklenir, Windows'un *Uygulamalar* listesinden kaldırılabilir.
+1. [Releases](../../releases/latest) sayfasından **Mood-Setup.exe**'yi indir ve çalıştır.
+   - Yönetici izni istemez. Program `%LOCALAPPDATA%\Programs\Mood` klasörüne kurulur; Başlat menüsüne ve masaüstüne kısayol eklenir, Windows'un *Uygulamalar* listesinden kaldırılabilir.
    - Windows SmartScreen “tanınmayan uygulama” diyebilir: **Ek bilgi → Yine de çalıştır**. Dosya imzalı değil; kaynak kodu bu depoda, kurulum dosyası GitHub Actions'ta derleniyor (her sürümün yanında SHA-256 özeti var).
 2. İlk açılışta **Kurulum** sayfası seni adım adım götürür:
-   1. **Soloist:** Spotify'ın indirme sayfası açılır. Windows x86_64 zip dosyasını indir; Müzik indirme bitince onu kendisi kurar.
-   2. **API anahtarı:** [Spotify Developer](https://developer.spotify.com/dashboard) sitesinde Soloist bölümünden kendi anahtarını (`spak_…`) oluştur ve kopyala. Müzik panodan kendisi alır.
+   1. **Soloist:** Spotify'ın indirme sayfası açılır. Windows x86_64 zip dosyasını indir; Mood indirme bitince onu kendisi kurar.
+   2. **API anahtarı:** [Spotify Developer](https://developer.spotify.com/dashboard) sitesinde Soloist bölümünden kendi anahtarını (`spak_…`) oluştur ve kopyala. Mood panodan kendisi alır.
    3. **Bu bilgisayarı seç:** telefonundaki Spotify'da cihazlar listesinden bilgisayarını seç (ör. “Ahmet PC”). Bir kez yeterli.
    4. **Spotify ile bağlan:** kütüphanen için tarayıcıda giriş yap.
 
@@ -128,7 +128,7 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 ## Nasıl çalışıyor?
 
 ```
-┌────────────── Müzik (Rust, egui + OpenGL) ──────────────┐
+┌────────────── Mood (Rust, egui + OpenGL) ──────────────┐
 │ arayüz · Liquid Glass shader · DJ motoru · istatistikler │
 └──────┬──────────────────────────────┬──────────────────┘
        │ yerel WebSocket              │ HTTPS (OAuth PKCE)
@@ -148,7 +148,7 @@ Resmi Spotify masaüstü uygulaması bir web tarayıcısının üstünde çalı�
 Bunlar Spotify'ın Soloist'e ve geliştirici moduna koyduğu sınırlar; uygulamada aşılamaz:
 
 - **Ses kalitesi 160 kbps** (Ogg Vorbis). Soloist'te kalite seçeneği yok.
-- **Gerçek çapraz geçiş** (iki şarkı üst üste) mümkün değil: bir hesapta aynı anda tek ses akışı çalabiliyor. Müzik bunun yerine yumuşak kısma ve yükselerek açılma kullanır.
+- **Gerçek çapraz geçiş** (iki şarkı üst üste) mümkün değil: bir hesapta aynı anda tek ses akışı çalabiliyor. Mood bunun yerine yumuşak kısma ve yükselerek açılma kullanır.
 - **Takipçi listesi, başka kullanıcıların profilleri, sanatçı takipçi sayısı, Spotify radyosu ve öneriler** geliştirici modundaki uygulamalara kapalı.
 - Çevrimdışı indirme yok.
 
@@ -164,16 +164,16 @@ Evet. Spotify uygulamasının açık olmasına gerek yok; Soloist kendi başına
 Evet. Bilgisayarın Spotify Connect cihazı olarak görünür; telefondan şarkı değiştirebilir, ses açıp kısabilirsin.
 
 **Soloist neden ayrıca indiriliyor?**
-Soloist'in kullanım koşulları onu başka bir programla birlikte dağıtmaya izin vermiyor. Müzik, indirdiğin zip'i kendisi kurar. Soloist sürümleri 90 günde bir sona eriyor; süre dolmadan uygulama uyarır.
+Soloist'in kullanım koşulları onu başka bir programla birlikte dağıtmaya izin vermiyor. Mood, indirdiğin zip'i kendisi kurar. Soloist sürümleri 90 günde bir sona eriyor; süre dolmadan uygulama uyarır.
 
 ## Kaynaktan derleme
 
 ```bat
-build-release.cmd        :: → dist\Muzik-Setup.exe
+build-release.cmd        :: → dist\Mood-Setup.exe
 ```
 
 Rust (stable, MSVC) gerekir. GitHub'da `v*` etiketi atıldığında Actions aynı kurulum dosyasını derleyip Releases'e ekler.
 
 ---
 
-<sub>Müzik bağımsız bir projedir; Spotify AB ile bir bağlantısı yoktur. Spotify, Spotify AB'nin ticari markasıdır. Uygulama yalnızca Spotify'ın resmi bileşenlerini ve herkese açık API'lerini kullanır.</sub>
+<sub>Mood bağımsız bir projedir; Spotify AB ile bir bağlantısı yoktur. Spotify, Spotify AB'nin ticari markasıdır. Uygulama yalnızca Spotify'ın resmi bileşenlerini ve herkese açık API'lerini kullanır.</sub>

@@ -322,7 +322,7 @@ fn own_window() -> Option<windows_sys::Win32::Foundation::HWND> {
                 let mut t = [0u16; 32];
                 let n = GetWindowTextW(h, t.as_mut_ptr(), t.len() as i32);
                 let n = (n.max(0) as usize).min(t.len());
-                if String::from_utf16_lossy(&t[..n]) == "Müzik" {
+                if String::from_utf16_lossy(&t[..n]) == "Mood" {
                     *(out as *mut HWND) = h;
                     return 0;
                 }

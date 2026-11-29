@@ -1,13 +1,13 @@
 [package]
 name = "muzik-setup"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
-description = "Per-user installer for Müzik"
+description = "Per-user installer for Mood"
 license = "GPL-3.0-or-later"
 build = "build.rs"
 
 [[bin]]
-name = "Muzik-Setup"
+name = "Mood-Setup"
 path = "src/main.rs"
 
 [dependencies]

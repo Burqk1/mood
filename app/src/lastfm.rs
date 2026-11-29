@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const API_URL: &str = "https://ws.audioscrobbler.com/2.0/";
 const AUTH_URL: &str = "https://www.last.fm/api/auth/";
-const USER_AGENT: &str = "Muzik/0.3";
+const USER_AGENT: &str = "Mood/0.6";
 const BATCH: usize = 50;
 const QUEUE_CAP: usize = 3000;
 

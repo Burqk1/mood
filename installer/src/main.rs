@@ -1,6 +1,6 @@
-//! Muzik-Setup: tiny per-user installer / uninstaller for Müzik (no admin needed).
+//! Mood-Setup: tiny per-user installer / uninstaller for Mood (no admin needed).
 //!
-//! * `Muzik-Setup.exe`               -> installs into %LOCALAPPDATA%\Programs\Muzik
+//! * `Mood-Setup.exe`                -> installs into %LOCALAPPDATA%\Programs\Mood
 //! * `uninstall.exe --uninstall`     -> removes it again (registered in "Apps & features")
 #![windows_subsystem = "windows"]
 
@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteTreeW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE,
     REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows_sys::Win32::System::Threading::{
@@ -37,10 +37,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 /// The app itself, embedded at build time (see build.rs / MUZIK_EXE).
 static APP_EXE: &[u8] = include_bytes!(env!("MUZIK_EXE_PATH"));
 
-const APP_VERSION: &str = "0.5.0";
-const TITLE: &str = "Müzik Kurulum";
-const UNINST_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Muzik";
-const LNK_NAME: &str = "Müzik.lnk";
+const APP_VERSION: &str = "0.6.0";
+const TITLE: &str = "Mood Kurulum";
+const UNINST_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Mood";
+/// the app was called "Müzik" before 0.6: its install is replaced
+const LEGACY_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Muzik";
+const LEGACY_LNK: &str = "Müzik.lnk";
+const LNK_NAME: &str = "Mood.lnk";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn main() {
@@ -118,7 +121,23 @@ fn roaming_appdata() -> PathBuf {
 }
 
 fn install_dir() -> PathBuf {
-    local_appdata().join("Programs").join("Muzik")
+    local_appdata().join("Programs").join("Mood")
+}
+
+/// Remove an older "Müzik" install (shortcuts, Apps entry, program files).
+/// Settings in %APPDATA%\muzik and Soloist in %LOCALAPPDATA%\Muzik are kept.
+fn cleanup_legacy() {
+    let old = local_appdata().join("Programs").join("Muzik");
+    kill_in(&["muzik.exe"], &[old.clone()]);
+    for d in [known_folder(&FOLDERID_Programs), known_folder(&FOLDERID_Desktop)].into_iter().flatten() {
+        let _ = std::fs::remove_file(d.join(LEGACY_LNK));
+    }
+    unsafe {
+        RegDeleteTreeW(HKEY_CURRENT_USER, w(LEGACY_KEY).as_ptr());
+        // old "start with Windows" entry pointed at the removed exe
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, w(r"Software\Microsoft\Windows\CurrentVersion\Run").as_ptr(), w("Muzik").as_ptr());
+    }
+    let _ = std::fs::remove_dir_all(&old);
 }
 
 fn start_menu_lnk() -> Option<PathBuf> {
@@ -326,27 +345,28 @@ impl Drop for Key {
 
 fn install() -> Result<(), String> {
     let dir = install_dir();
-    let app = dir.join("muzik.exe");
+    let app = dir.join("Mood.exe");
     let update = app.exists();
 
     let question = format!(
         "{}\n\n\
-         Not: Müzik'i kullanmak için Spotify Premium hesabı gerekir. \
+         Not: Mood'u kullanmak için Spotify Premium hesabı gerekir. \
          İlk açılışta uygulama, Spotify'ın resmi Soloist bileşenini indirmeniz için size adım adım yol gösterecek.\n\n\
          Kurulum yeri:\n{}",
-        if update { "Müzik güncellensin mi?" } else { "Müzik kurulsun mu?" },
+        if update { "Mood güncellensin mi?" } else { "Mood kurulsun mu?" },
         dir.display()
     );
     if !ask(&question) {
         return Ok(());
     }
 
-    kill_in(&["muzik.exe"], &[dir.clone()]);
+    kill_in(&["Mood.exe"], &[dir.clone()]);
+    cleanup_legacy();
     std::fs::create_dir_all(&dir).map_err(|e| format!("Klasör oluşturulamadı:\n{}\n\n{e}", dir.display()))?;
     cleanup_old_files(&dir);
 
     write_file(&app, APP_EXE).map_err(|e| {
-        format!("Müzik dosyası yazılamadı:\n{}\n\n{e}\n\nMüzik açıksa kapatıp tekrar deneyin.", app.display())
+        format!("Mood dosyası yazılamadı:\n{}\n\n{e}\n\nMood açıksa kapatıp tekrar deneyin.", app.display())
     })?;
 
     let uninst = dir.join("uninstall.exe");
@@ -362,7 +382,7 @@ fn install() -> Result<(), String> {
         if let Some(parent) = lnk.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Err(e) = create_shortcut(&lnk, &app, &dir, "Müzik") {
+        if let Err(e) = create_shortcut(&lnk, &app, &dir, "Mood") {
             warn.push(format!("{}: {e}", lnk.display()));
         }
     }
@@ -370,7 +390,7 @@ fn install() -> Result<(), String> {
     // "Apps & features" entry.
     let size_kb = ((APP_EXE.len() as u64 + std::fs::metadata(&uninst).map(|m| m.len()).unwrap_or(0)) / 1024) as u32;
     let key = Key::create_hkcu(UNINST_KEY)?;
-    key.set_str("DisplayName", "Müzik");
+    key.set_str("DisplayName", "Mood");
     key.set_str("DisplayIcon", &format!("{},0", app.display()));
     key.set_str("DisplayVersion", APP_VERSION);
     key.set_str("Publisher", "Burak");
@@ -387,12 +407,12 @@ fn install() -> Result<(), String> {
         done.push_str("\n\nBazı kısayollar oluşturulamadı:\n");
         done.push_str(&warn.join("\n"));
     }
-    done.push_str("\n\nMüzik şimdi açılsın mı?");
+    done.push_str("\n\nMood şimdi açılsın mı?");
     if ask(&done) {
         std::process::Command::new(&app)
             .current_dir(&dir)
             .spawn()
-            .map_err(|e| format!("Müzik başlatılamadı: {e}"))?;
+            .map_err(|e| format!("Mood başlatılamadı: {e}"))?;
     }
     Ok(())
 }
@@ -401,13 +421,13 @@ fn install() -> Result<(), String> {
 
 fn uninstall() -> Result<(), String> {
     let dir = install_dir();
-    if !ask("Müzik bilgisayarınızdan kaldırılsın mı?") {
+    if !ask("Mood bilgisayarınızdan kaldırılsın mı?") {
         return Ok(());
     }
 
     let data_local = local_appdata().join("Muzik");
     let data_roaming = roaming_appdata().join("muzik");
-    kill_in(&["muzik.exe", "soloist.exe"], &[dir.clone(), data_local.clone()]);
+    kill_in(&["Mood.exe", "muzik.exe", "soloist.exe"], &[dir.clone(), data_local.clone()]);
 
     let del_data = ask_default_no(&format!(
         "Ayarlarınız ve indirilen Spotify Soloist bileşeni de silinsin mi?\n\n{}\n{}\n\n\
@@ -435,7 +455,7 @@ fn uninstall() -> Result<(), String> {
         }
     }
 
-    msg("Müzik kaldırıldı.", MB_OK | MB_ICONINFORMATION);
+    msg("Mood kaldırıldı.", MB_OK | MB_ICONINFORMATION);
 
     let tmp = std::env::temp_dir();
     let _ = std::env::set_current_dir(&tmp);

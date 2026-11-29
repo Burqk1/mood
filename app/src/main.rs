@@ -1,4 +1,4 @@
-//! Müzik: a Liquid Glass Spotify client face. Audio: Spotify Soloist (official,
+//! Mood: a Liquid Glass Spotify client face. Audio: Spotify Soloist (official,
 //! headless) over its local WebSocket API. Library/search/play-context: the
 //! user's own Web API app. UI: egui + one GL shader for the glass.
 
@@ -1757,7 +1757,7 @@ impl eframe::App for App {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Müzik")
+            .with_title("Mood")
             .with_decorations(false)
             .with_inner_size([1380.0, 860.0])
             .with_min_inner_size([1040.0, 660.0])
@@ -1765,5 +1765,5 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native("Müzik", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Mood", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }

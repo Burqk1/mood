@@ -50,9 +50,9 @@ const ID_SHOW: i32 = 4;
 const ID_AUTOSTART: i32 = 5;
 const ID_QUIT: i32 = 6;
 
-const MAIN_TITLE: &str = "Müzik";
+const MAIN_TITLE: &str = "Mood";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RUN_VALUE: &str = "Muzik";
+const RUN_VALUE: &str = "Mood";
 
 struct Shared {
     events: Vec<TrayEvent>,
@@ -306,7 +306,7 @@ unsafe fn show_menu(hwnd: HWND) {
         (MF_STRING, ID_NEXT, "Sonraki"),
         (MF_STRING, ID_PREV, "Önceki"),
         (MF_SEPARATOR, 0, ""),
-        (MF_STRING, ID_SHOW, "Müzik'i göster"),
+        (MF_STRING, ID_SHOW, "Mood'u göster"),
         (MF_STRING | if autostart_enabled() { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Windows ile başlat"),
         (MF_SEPARATOR, 0, ""),
         (MF_STRING, ID_QUIT, "Çıkış"),

@@ -53,12 +53,12 @@ fn main() {
     // ("Setup" in the name) would force a UAC prompt. comctl v6 = modern dialogs.
     res.set_manifest(MANIFEST);
     res.set_icon("../app/icon.ico")
-        .set("ProductName", "Müzik")
-        .set("FileDescription", "Müzik Kurulum")
+        .set("ProductName", "Mood")
+        .set("FileDescription", "Mood Kurulum")
         .set("CompanyName", "Burak")
         .set("LegalCopyright", "Burak")
-        .set("OriginalFilename", "Muzik-Setup.exe")
-        .set("InternalName", "Muzik-Setup");
+        .set("OriginalFilename", "Mood-Setup.exe")
+        .set("InternalName", "Mood-Setup");
     if let Err(e) = res.compile() {
         panic!("winresource failed: {e}");
     }

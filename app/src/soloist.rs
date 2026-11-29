@@ -27,7 +27,7 @@ pub fn device_name() -> &'static str {
         let user = std::env::var("USERNAME").unwrap_or_default();
         let mut c = user.chars();
         let cap: String = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-        if cap.is_empty() { "Müzik PC".into() } else { format!("{cap} PC") }
+        if cap.is_empty() { "Mood PC".into() } else { format!("{cap} PC") }
     })
 }
 

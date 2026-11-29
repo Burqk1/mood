@@ -237,10 +237,10 @@ impl App {
 
             // ---------------------------------------------------------- about
             section(ui, "HAKKINDA");
-            let (r, resp) = row(ui, "about", &format!("Müzik {}", env!("CARGO_PKG_VERSION")), "github.com/Burqk1/muzik");
+            let (r, resp) = row(ui, "about", &format!("Mood {}", env!("CARGO_PKG_VERSION")), "github.com/Burqk1/mood");
             trailing(ui, r, "GitHub");
             if resp.clicked() {
-                crate::webapi::open_browser("https://github.com/Burqk1/muzik/releases");
+                crate::webapi::open_browser("https://github.com/Burqk1/mood/releases");
             }
             ui.add_space(40.0);
         });

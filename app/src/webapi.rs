@@ -531,7 +531,7 @@ impl Api {
             let get = |k: &str| q.split('&').find_map(|kv| kv.strip_prefix(&format!("{k}=")).map(String::from));
             let ok = get("state").as_deref() == Some(state.as_str()) && get("code").is_some();
             log(&format!("login: callback state_ok={} has_code={} error={:?}", get("state").as_deref() == Some(state.as_str()), get("code").is_some(), get("error")));
-            let html = if ok { "Giriş tamam. Bu sekmeyi kapatıp Müzik'e dönebilirsiniz." } else { "Giriş başarısız. Müzik'ten tekrar deneyin." };
+            let html = if ok { "Giriş tamam. Bu sekmeyi kapatıp Mood'a dönebilirsiniz." } else { "Giriş başarısız. Mood'dan tekrar deneyin." };
             let body = format!("<!doctype html><meta charset=utf-8><body style=\"font-family:Segoe UI;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0\"><h2>{html}</h2>");
             let _ = sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
             if let Some(e) = get("error") {

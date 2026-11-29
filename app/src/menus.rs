@@ -668,7 +668,7 @@ impl App {
                     child.add(egui::TextEdit::singleline(desc).hint_text("Açıklama ekle (isteğe bağlı)").font(f_reg(14.5)).frame(egui::Frame::NONE).desired_width(f32::INFINITY));
                 }
                 Dialog::Discord(text, focused) => {
-                    let g = wrapped(ui, "discord.com/developers/applications → New Application (adı “Müzik” olsun) → Application ID'yi kopyala ve buraya yapıştır.", f_reg(13.0), dim(), field.width(), 2);
+                    let g = wrapped(ui, "discord.com/developers/applications → New Application (adı “Mood” olsun) → Application ID'yi kopyala ve buraya yapıştır.", f_reg(13.0), dim(), field.width(), 2);
                     ui.painter().galley(field.min - Vec2::new(0.0, 4.0), g, WHITE);
                     let f2 = field.translate(Vec2::new(0.0, 38.0)).with_max_y(field.bottom() + 30.0);
                     ui.painter().rect_filled(f2, 12.0, Color32::from_white_alpha(24));

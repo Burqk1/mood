@@ -36,12 +36,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item installer\target\release\Muzik-Setup.exe dist\Muzik-Setup.exe
-          (Get-FileHash dist\Muzik-Setup.exe -Algorithm SHA256).Hash | Out-File -Encoding ascii dist\Muzik-Setup.exe.sha256
+          Copy-Item installer\target\release\Mood-Setup.exe dist\Mood-Setup.exe
+          (Get-FileHash dist\Mood-Setup.exe -Algorithm SHA256).Hash | Out-File -Encoding ascii dist\Mood-Setup.exe.sha256
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Muzik-Setup
+          name: Mood-Setup
           path: dist/*
 
       - name: Publish release
@@ -49,6 +49,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/Muzik-Setup.exe
-            dist/Muzik-Setup.exe.sha256
+            dist/Mood-Setup.exe
+            dist/Mood-Setup.exe.sha256
           generate_release_notes: true

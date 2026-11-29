@@ -14,11 +14,11 @@ fn main() {
         }
     }
     res.set_icon("icon.ico")
-        .set("ProductName", "Müzik")
-        .set("FileDescription", "Müzik")
+        .set("ProductName", "Mood")
+        .set("FileDescription", "Mood")
         .set("CompanyName", "Burak")
         .set("LegalCopyright", "Burak")
-        .set("OriginalFilename", "muzik.exe")
+        .set("OriginalFilename", "Mood.exe")
         .set("InternalName", "muzik");
     if let Err(e) = res.compile() {
         panic!("winresource failed: {e}");

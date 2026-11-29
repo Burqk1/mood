@@ -1,5 +1,5 @@
 @echo off
-rem Builds the app + the single-file installer -> dist\Muzik-Setup.exe
+rem Builds the app + the single-file installer -> dist\Mood-Setup.exe
 setlocal
 set "ROOT=%~dp0"
 
@@ -19,10 +19,10 @@ cargo build --release || goto :fail
 
 echo [3/3] Copying to dist...
 if not exist "%ROOT%dist" mkdir "%ROOT%dist"
-copy /y "%ROOT%installer\target\release\Muzik-Setup.exe" "%ROOT%dist\Muzik-Setup.exe" >nul || goto :fail
+copy /y "%ROOT%installer\target\release\Mood-Setup.exe" "%ROOT%dist\Mood-Setup.exe" >nul || goto :fail
 
 echo.
-echo Done: %ROOT%dist\Muzik-Setup.exe
+echo Done: %ROOT%dist\Mood-Setup.exe
 endlocal
 exit /b 0
 

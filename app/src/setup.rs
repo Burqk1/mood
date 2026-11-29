@@ -133,16 +133,16 @@ impl App {
         let current = steps_done.iter().position(|d| !d).unwrap_or(9);
         egui::ScrollArea::vertical().id_salt("setup").auto_shrink([false, false]).show(ui, |ui| {
             ui.label(egui::RichText::new("KURULUM").font(f_mono(11.5)).color(dim()));
-            ui.label(egui::RichText::new("Müzik'i hazırlayalım").font(f_serif(46.0)).color(WHITE));
+            ui.label(egui::RichText::new("Mood'u hazırlayalım").font(f_serif(46.0)).color(WHITE));
             ui.add_space(4.0);
-            para(ui, "Müzik, sesi Spotify'ın resmi Soloist bileşeniyle çalar ve Spotify Premium gerektirir. Aşağıdaki adımlar bir kez yapılır.");
+            para(ui, "Mood, sesi Spotify'ın resmi Soloist bileşeniyle çalar ve Spotify Premium gerektirir. Aşağıdaki adımlar bir kez yapılır.");
 
             // 1 — Soloist
             step_head2(ui, "1", "Ses motoru: Soloist", steps_done[0], current == 0, accent);
             if self.soloist_ok {
                 para(ui, &format!("Kurulu: {}", soloist::soloist_path().display()));
             } else {
-                para(ui, "Soloist'in lisansı onu başka bir programın içinde dağıtmaya izin vermiyor, bu yüzden Spotify'ın sayfasından bir kez indirmen gerekiyor. Sayfada Windows x86_64 zip dosyasını indir — indirme bitince Müzik onu kendisi kurar.");
+                para(ui, "Soloist'in lisansı onu başka bir programın içinde dağıtmaya izin vermiyor, bu yüzden Spotify'ın sayfasından bir kez indirmen gerekiyor. Sayfada Windows x86_64 zip dosyasını indir — indirme bitince Mood onu kendisi kurar.");
             }
             let (r, _) = ui.allocate_exact_size(Vec2::new(760.0f32.min(ui.available_width()), 44.0), Sense::hover());
             let b1 = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top() + 4.0), Vec2::new(200.0, 38.0));
@@ -169,7 +169,7 @@ impl App {
             // 2 — API key
             let connected = st.connected;
             step_head2(ui, "2", "Soloist API anahtarı", steps_done[1], current == 1, accent);
-            para(ui, "Soloist kişisel bir API anahtarı ister (spak_ ile başlar). Spotify Developer sitesinde Soloist bölümünden bir anahtar oluştur ve kopyala — Müzik panodan kendisi alır. İstersen buraya da yapıştırabilirsin.");
+            para(ui, "Soloist kişisel bir API anahtarı ister (spak_ ile başlar). Spotify Developer sitesinde Soloist bölümünden bir anahtar oluştur ve kopyala — Mood panodan kendisi alır. İstersen buraya da yapıştırabilirsin.");
             let (r, _) = ui.allocate_exact_size(Vec2::new(760.0f32.min(ui.available_width()), 46.0), Sense::hover());
             let field = Rect::from_min_size(Pos2::new(r.left() + 38.0, r.top() + 4.0), Vec2::new((r.width() - 38.0 - 330.0).max(200.0), 38.0));
             ui.painter().rect_filled(field, 19.0, Color32::from_white_alpha(24));
