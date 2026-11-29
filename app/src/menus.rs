@@ -26,6 +26,8 @@ pub enum Pop {
     /// opens downward from the anchor
     Playlist(Pos2, String, String),
     Account(Pos2),
+    /// mix choices for a song / artist; opens downward from the anchor
+    Mix(Pos2, crate::genre_mix::Seed),
 }
 
 #[derive(Clone)]
@@ -69,6 +71,7 @@ pub(crate) enum PA {
     Discord,
     Fade,
     Mix(String, String),
+    Genre(crate::genre_mix::Req),
     TrayClose,
     Autostart,
     Out(Option<String>),
@@ -138,6 +141,9 @@ impl App {
         if matches!(p, Pop::Devices(_)) {
             self.api.load_devices();
             self.out_devices = crate::audio::devices();
+        }
+        if let Pop::Mix(_, seed) = &p {
+            self.genre.prepare(seed, self.lastfm.api_key());
         }
         self.pop = if self.pop.as_ref() == Some(&p) { None } else { Some(p) };
     }
@@ -210,6 +216,28 @@ impl App {
                 v.push(item(I_SETTINGS, "Ayarlar", PA::Go(View::Settings)));
                 v.push(item(I_DELETE, "Oturumu kapat", PA::Logout));
             }
+            Pop::Mix(_, seed) => {
+                use crate::genre_mix::Req;
+                v.push(head("KARIŞIM"));
+                let similar = if seed.name.is_empty() { "Bu sanatçıya benzer" } else { "Bu şarkıya benzer" };
+                v.push(item(crate::I_SHUFFLE, similar, PA::Genre(Req::Similar(seed.clone()))));
+                if self.lastfm.api_key().is_some() {
+                    match self.genre.chips(seed) {
+                        None => v.push(head("TÜRLER YÜKLENİYOR…")),
+                        Some(chips) if !chips.is_empty() => {
+                            v.push(head("TÜRE GÖRE"));
+                            for (tag, label) in chips {
+                                v.push(item(crate::I_SHUFFLE, format!("{label} karışımı"), PA::Genre(Req::Tag(seed.clone(), tag))));
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if !seed.artist_id.is_empty() {
+                    v.push(head("SANATÇI"));
+                    v.push(item(crate::I_SHUFFLE, "Sanatçı karışımı", PA::Genre(Req::Artist(seed.clone()))));
+                }
+            }
             Pop::Playlist(_, id, name) => {
                 v.push(item(I_EDIT, "Yeniden adlandır", PA::Rename(id.clone(), name.clone())));
                 v.push(item(I_LINK, "Bağlantıyı kopyala", PA::Copy(format!("https://open.spotify.com/playlist/{id}"))));
@@ -234,14 +262,14 @@ impl App {
                 let ph = h.min(room);
                 (a.y - 14.0 - ph, ph)
             }
-            Pop::Playlist(a, ..) | Pop::Account(a) => {
+            Pop::Playlist(a, ..) | Pop::Account(a) | Pop::Mix(a, _) => {
                 let room = (screen.bottom() - 8.0 - (a.y + 8.0)).max(160.0);
                 (a.y + 8.0, h.min(room))
             }
         };
         let x = match &p {
             Pop::Devices(a) | Pop::More(a) => a.x - w / 2.0,
-            Pop::Playlist(a, ..) | Pop::Account(a) => a.x,
+            Pop::Playlist(a, ..) | Pop::Account(a) | Pop::Mix(a, _) => a.x,
         }
         .clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0));
         let panel = Rect::from_min_size(Pos2::new(x, top.max(screen.top() + 8.0)), Vec2::new(w, ph));
@@ -353,6 +381,7 @@ impl App {
                 self.api.toast(if self.settings.fade { "Akıllı geçiş açık".into() } else { "Akıllı geçiş kapalı".into() });
             }
             PA::Mix(id, name) => self.api.artist_mix(id, name),
+            PA::Genre(r) => self.genre.play(r, self.lastfm.api_key(), self.mixes.clone()),
             PA::Out(id) => {
                 self.settings.audio_device = id.clone();
                 self.settings.save();
