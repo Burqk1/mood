@@ -1518,13 +1518,17 @@ impl App {
                     }
                 }
                 if let Some(i) = play {
-                    if rows.iter().any(|r| is_yt_row(r)) {
-                        // mixed list: the router plays YouTube rows in the YouTube player
-                        self.router.set_shuffle(false);
-                        let tracks: Vec<crate::source::Track> = rows[i..].iter().map(row_track).collect();
-                        self.router.play(tracks, 0);
+                    // history is not a playlist: play just that song, then similar new ones
+                    let r = &rows[i];
+                    if crate::webapi::is_unplayable(&r.uri) {
+                        self.acts.push(Act::YtFallback(r.clone()));
                     } else {
-                        self.play_row(&rows, i, None);
+                        self.router.set_shuffle(false);
+                        self.router.play(vec![row_track(r)], 0);
+                        if !is_yt_row(r) {
+                            // (a video asks for its continuation itself once it plays)
+                            self.genre.continue_after(crate::genre_mix::Seed::from_row(r), self.lastfm.api_key(), self.router.clone());
+                        }
                     }
                 }
             } else if qs.is_empty() {

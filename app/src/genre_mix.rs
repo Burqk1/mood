@@ -238,7 +238,15 @@ impl GenreMix {
                 }
                 rows.truncate(25);
                 if !rows.is_empty() {
-                    router.append(rows.iter().map(Into::into).collect());
+                    if router.yt_track().is_some() {
+                        // after a video: Mood's list plays them once it ends
+                        router.append(rows.iter().map(Into::into).collect());
+                    } else {
+                        // a Spotify song: Spotify's own queue plays them next
+                        for r in &rows {
+                            router.enqueue((&*r).into());
+                        }
+                    }
                     let name = if seed.name.is_empty() { seed.artist_name().to_string() } else { seed.name.clone() };
                     api.toast(format!("Sıra “{name}” benzerleriyle devam edecek"));
                     ctx.request_repaint();
